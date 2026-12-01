@@ -92,6 +92,33 @@ server {
 }
 ```
 
+### 5. Docker 容器部署
+
+仓库已包含 `Dockerfile` 与 `deploy/docker-compose.yml`（默认容器内监听 `3100` 端口并映射到宿主机 `8843`，持久化挂载 `/app/data`）：
+
+```bash
+# 本地构建并启动容器（需自行准备宿主机 data/ 目录及 .master.key）
+docker compose -f deploy/docker-compose.yml up -d --build
+```
+
+若部署至群晖 NAS，可使用 [deploy/sync_to_nas.sh](./deploy/sync_to_nas.sh) 一键打包源码、保留远端 `data/` 并执行远程构建与健康检查。
+
+### 6. 桌面端打包（Pake / macOS）
+
+可使用 [deploy/build-desktop-pake.sh](./deploy/build-desktop-pake.sh) 基于 [Pake](https://github.com/tw93/pake)（Tauri 2）将部署好的 AirNote 封装为轻量 macOS 桌面应用（`.dmg`）：
+
+- **前置依赖**：Node.js `>= 22.12`、Xcode Command Line Tools、Rust/Cargo（`>= 1.85.0`）以及全局 `pake-cli`（`npm install -g pake-cli`）。
+
+```bash
+# 使用默认公网地址打包（输出至 dist/desktop/AirNote.dmg）
+./deploy/build-desktop-pake.sh
+
+# 覆盖目标服务端地址（例如局域网或本地调试地址）
+AIRNOTE_URL="http://192.168.1.5:8843" ./deploy/build-desktop-pake.sh
+```
+
+脚本会自动将 `public/icon-512.png` 转换为 macOS `.icns` 图标，生成 `dist/desktop/AirNote.dmg`（`dist/` 已列入 `.gitignore`）。
+
 ---
 
 ## 数据备份与恢复

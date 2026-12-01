@@ -5,6 +5,10 @@
 ```text
 AirNote/
 ├── AGENTS.md                          # Agent 维护入口与核心红线速查
+├── deploy/                            # 容器部署与桌面端打包脚本
+│   ├── docker-compose.yml             # Docker Compose 生产编排模板
+│   ├── sync_to_nas.sh                 # NAS 一键同步与远程容器构建脚本
+│   └── build-desktop-pake.sh          # 基于 Pake 的 macOS 桌面端打包脚本
 ├── docs/                              # 设计方案、开发规范与交互原型
 │   ├── README.md
 │   ├── design-and-dev-plan.md
@@ -71,6 +75,7 @@ AirNote/
 │           ├── security/              # 自选 2FA 开关、绑定与强制改密弹窗
 │           └── admin/                 # 管理员成员控制台弹窗
 ├── tests/                             # 四阶段 Vitest 自动化集成与安全隔离测试
+├── Dockerfile                         # 生产单进程容器镜像构建文件
 ├── package.json
 ├── tsconfig.json
 ├── tsconfig.server.json
