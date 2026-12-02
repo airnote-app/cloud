@@ -14,7 +14,8 @@
     "build:server": "tsc -p tsconfig.server.json",
     "start": "NODE_ENV=production node dist/server/server/index.js",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "release": "bash deploy/release.sh"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.1",

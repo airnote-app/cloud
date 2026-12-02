@@ -21,6 +21,7 @@ npm run build        # 构建前端 dist/client 与后端 dist/server
 npm start            # 生产单进程启动（同时托管 /api/* 与 dist/client）
 npm run init-admin   # 初始化首位管理员账号
 npm run backup       # SQLite WAL 在线热备份
+npm run release      # 一键发布：自动递增版本号(默认 patch，支持 -- minor/major) + 测试 + 部署 NAS + 打包 Pake
 ```
 
 **修改代码后的最低交付门槛**：至少确保 `npm run typecheck`、`npm test` 通过；涉及构建/路由/前端静态托管改动时同时运行 `npm run build`。
