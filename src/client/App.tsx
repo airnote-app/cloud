@@ -2,13 +2,13 @@ import { type MouseEvent, useCallback, useEffect, useState } from 'react';
 import type { AuthUser, SearchResultItem } from '@shared/types';
 import { authApi } from '@client/api/client';
 import { BrandLogo } from '@client/components/BrandLogo';
-import { AdminConsoleModal } from '@client/components/admin/AdminConsoleModal';
 import { LoginPage } from '@client/components/auth/LoginPage';
 import { DesktopWorkspace } from '@client/components/desktop/DesktopWorkspace';
 import { type MobileScreen, MobileWorkspace } from '@client/components/mobile/MobileWorkspace';
 import { QuickSearchModal } from '@client/components/search/QuickSearchModal';
 import { ForceChangePasswordModal } from '@client/components/security/ForceChangePasswordModal';
 import { SecurityModal } from '@client/components/security/SecurityModal';
+import { SettingsModal } from '@client/components/settings/SettingsModal';
 import { useWorkspace } from '@client/stores/useWorkspace';
 import {
   burstSparkles,
@@ -31,7 +31,7 @@ export function App() {
   const [mobileScreen, setMobileScreen] = useState<MobileScreen>('notebooks');
   const [searchOpen, setSearchOpen] = useState(false);
   const [securityOpen, setSecurityOpen] = useState(false);
-  const [adminOpen, setAdminOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   useSpecularTracking();
@@ -82,34 +82,34 @@ export function App() {
       } else if (e.key === 'Escape') {
         setSearchOpen(false);
         setSecurityOpen(false);
-        setAdminOpen(false);
+        setSettingsOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [user]);
 
-  const toggleTheme = (evt?: MouseEvent) => {
-    const next: ThemeMode = theme === 'light' ? 'dark' : 'light';
+  const handleSetTheme = (next: ThemeMode, evt?: MouseEvent) => {
+    if (next === theme) return;
     setTheme(next);
     localStorage.setItem('airnote-theme', next);
     burstSparkles(evt, softGlow);
     showToast(next === 'dark' ? '✦ 已切换为星钻夜幕主题' : '✦ 已切换为冰晶晨露主题');
   };
 
-  const toggleGlow = (evt?: MouseEvent) => {
-    const next = !softGlow;
+  const handleSetSoftGlow = (next: boolean, evt?: MouseEvent) => {
+    if (next === softGlow) return;
     setSoftGlow(next);
     localStorage.setItem('airnote-glow', next ? 'soft' : 'brilliant');
     if (!next) burstSparkles(evt, false);
-    showToast(next ? '已切换为柔和光效模式' : '✦ 已切换为璀璨光效模式');
+    showToast(next ? '已切换为柔和护眼光效' : '✦ 已切换为璀璨琉璃光效');
   };
 
   const handleLogout = async () => {
     await workspace.flushPendingSave();
     setSearchOpen(false);
     setSecurityOpen(false);
-    setAdminOpen(false);
+    setSettingsOpen(false);
     setMobileScreen('notebooks');
     try {
       await authApi.logout();
@@ -118,6 +118,15 @@ export function App() {
     }
     setUser(null);
     showToast('已安全退出 AirNote');
+  };
+
+  const handleRequireRelogin = (message: string) => {
+    setSearchOpen(false);
+    setSecurityOpen(false);
+    setSettingsOpen(false);
+    setMobileScreen('notebooks');
+    setUser(null);
+    showToast(message);
   };
 
   const handleSelectSearchPage = async (page: SearchResultItem) => {
@@ -148,6 +157,18 @@ export function App() {
           style={{ bottom: '18%', left: '26%', fontSize: 10, animationDelay: '0.6s' }}
         >
           ✦
+        </span>
+        <span
+          className="ambient-star"
+          style={{ top: '48%', right: '8%', fontSize: 14, animationDelay: '1.8s' }}
+        >
+          ✦
+        </span>
+        <span
+          className="ambient-star"
+          style={{ bottom: '12%', right: '32%', fontSize: 12, animationDelay: '2.4s' }}
+        >
+          ✧
         </span>
       </div>
 
@@ -183,13 +204,10 @@ export function App() {
           <DesktopWorkspace
             user={user}
             workspace={workspace}
-            theme={theme}
             softGlow={softGlow}
-            onToggleTheme={toggleTheme}
-            onToggleGlow={toggleGlow}
             onOpenSearch={() => setSearchOpen(true)}
             onOpenSecurity={() => setSecurityOpen(true)}
-            onOpenAdmin={() => setAdminOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
             onLogout={() => void handleLogout()}
             onToast={showToast}
           />
@@ -198,13 +216,10 @@ export function App() {
             workspace={workspace}
             screen={mobileScreen}
             onScreenChange={setMobileScreen}
-            theme={theme}
             softGlow={softGlow}
-            onToggleTheme={toggleTheme}
-            onToggleGlow={toggleGlow}
             onOpenSearch={() => setSearchOpen(true)}
             onOpenSecurity={() => setSecurityOpen(true)}
-            onOpenAdmin={() => setAdminOpen(true)}
+            onOpenSettings={() => setSettingsOpen(true)}
             onLogout={() => void handleLogout()}
             onToast={showToast}
           />
@@ -237,11 +252,17 @@ export function App() {
         />
       )}
 
-      {user && user.role === 'admin' && adminOpen && (
-        <AdminConsoleModal
+      {user && settingsOpen && (
+        <SettingsModal
           currentUser={user}
+          theme={theme}
           softGlow={softGlow}
-          onClose={() => setAdminOpen(false)}
+          onSetTheme={handleSetTheme}
+          onSetSoftGlow={handleSetSoftGlow}
+          onUserUpdated={(updated) => setUser(updated)}
+          onDataImported={() => workspace.reloadAll()}
+          onRequireRelogin={handleRequireRelogin}
+          onClose={() => setSettingsOpen(false)}
           onToast={showToast}
         />
       )}

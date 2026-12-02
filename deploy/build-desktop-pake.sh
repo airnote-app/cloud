@@ -10,7 +10,8 @@ OUT_DIR="${PROJECT_DIR}/dist/desktop"
 AIRNOTE_URL="${AIRNOTE_URL:-https://home.yangyuanping.com:18444}"
 APP_NAME="${APP_NAME:-AirNote}"
 APP_IDENTIFIER="${APP_IDENTIFIER:-com.airnote.desktop}"
-APP_VERSION="${APP_VERSION:-0.1.0}"
+PKG_VERSION="$(node -p "require('${PROJECT_DIR}/package.json').version")"
+APP_VERSION="${APP_VERSION:-${PKG_VERSION}}"
 
 if ! command -v pake >/dev/null 2>&1; then
   echo "✖ 未找到 pake 命令，请先执行：npm install -g pake-cli" >&2
@@ -54,6 +55,43 @@ echo "Output Dir : ${OUT_DIR}"
 EXTRA_ARGS=()
 if [[ -f "${ICNS_PATH}" ]]; then
   EXTRA_ARGS+=(--icon "${ICNS_PATH}")
+fi
+
+# Patch Pake macOS app menu dropdown ("Pake" -> "${APP_NAME}") during build, then restore cleanly
+PAKE_MENU_RS=""
+PAKE_MENU_BAK=""
+cleanup_pake_patch() {
+  if [[ -n "${PAKE_MENU_BAK}" && -f "${PAKE_MENU_BAK}" && -n "${PAKE_MENU_RS}" ]]; then
+    mv -f "${PAKE_MENU_BAK}" "${PAKE_MENU_RS}"
+  fi
+}
+trap cleanup_pake_patch EXIT
+
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  PAKE_CLI_JS="$(node -e 'console.log(require("fs").realpathSync(process.argv[1]))' "$(command -v pake)")"
+  PAKE_PKG_DIR="$(cd "$(dirname "${PAKE_CLI_JS}")/.." && pwd)"
+  CANDIDATE_MENU="${PAKE_PKG_DIR}/src-tauri/src/app/menu.rs"
+  if [[ -f "${CANDIDATE_MENU}" ]]; then
+    PAKE_MENU_RS="${CANDIDATE_MENU}"
+    PAKE_MENU_BAK="${CANDIDATE_MENU}.airnote.bak"
+    cp "${PAKE_MENU_RS}" "${PAKE_MENU_BAK}"
+    APP_NAME_ENV="${APP_NAME}" MENU_RS_PATH="${PAKE_MENU_RS}" node -e '
+      const fs = require("fs");
+      const p = process.env.MENU_RS_PATH;
+      const appName = process.env.APP_NAME_ENV;
+      let src = fs.readFileSync(p, "utf8");
+      src = src.replace(
+        "let app_menu = Submenu::new(app, \"Pake\", true)?;",
+        `let app_menu = Submenu::new(app, ${JSON.stringify(appName)}, true)?;`
+      );
+      src = src.replace(
+        "Some(\"Pake\"),",
+        `Some(${JSON.stringify(appName)}),`
+      );
+      fs.writeFileSync(p, src, "utf8");
+    '
+    echo "Patched Pake macOS app menu dropdown -> ${APP_NAME}"
+  fi
 fi
 
 pake "${AIRNOTE_URL}" \

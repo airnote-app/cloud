@@ -85,6 +85,19 @@ export interface AdminResetPasswordResponse {
   temporaryPassword: string;
 }
 
+export interface AdminImportDataResponse {
+  ok: true;
+  mode: 'merge' | 'overwrite';
+  requiresRelogin: boolean;
+  stats: {
+    users: number;
+    notebooks: number;
+    sections: number;
+    pages: number;
+    attachments: number;
+  };
+}
+
 export interface AuditLogItem {
   id: string;
   actorId: string | null;

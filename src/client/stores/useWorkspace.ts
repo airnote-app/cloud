@@ -418,12 +418,27 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
 
   const reorderSections = useCallback(
     async (notebookId: string, orderedIds: string[]) => {
+      // Optimistic local update for snappy drag-and-drop
+      setSections((prev) => {
+        const byId = new Map(prev.map((s) => [s.id, s]));
+        const next: SectionItem[] = [];
+        for (const id of orderedIds) {
+          const item = byId.get(id);
+          if (item) next.push(item);
+        }
+        for (const s of prev) {
+          if (!orderedIds.includes(s.id)) next.push(s);
+        }
+        return next;
+      });
       try {
         const res = await notesApi.reorderSections(notebookId, orderedIds);
         setSections(res.sections);
         await refreshGlobalMeta();
       } catch (err) {
         reportError(err, '调整分区顺序失败');
+        const { sections: fresh } = await notesApi.listSections(notebookId).catch(() => ({ sections: [] }));
+        if (fresh.length > 0) setSections(fresh);
       }
     },
     [refreshGlobalMeta, reportError],
@@ -586,15 +601,43 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
 
   const reorderPages = useCallback(
     async (sectionId: string, orderedIds: string[]) => {
+      // Optimistic local update for snappy drag-and-drop
+      setPages((prev) => {
+        const byId = new Map(prev.map((p) => [p.id, p]));
+        const next: PageSummary[] = [];
+        for (const id of orderedIds) {
+          const item = byId.get(id);
+          if (item) next.push(item);
+        }
+        for (const p of prev) {
+          if (!orderedIds.includes(p.id)) next.push(p);
+        }
+        return next;
+      });
       try {
         const res = await notesApi.reorderPages(sectionId, orderedIds);
         setPages(res.pages);
       } catch (err) {
         reportError(err, '调整页面顺序失败');
+        const { pages: fresh } = await notesApi.listPages(sectionId).catch(() => ({ pages: [] }));
+        setPages(fresh);
       }
     },
     [reportError],
   );
+
+  const reloadAll = useCallback(async () => {
+    try {
+      const { notebooks: nbs } = await refreshGlobalMeta();
+      const targetNbId =
+        activeNotebookId && nbs.some((n) => n.id === activeNotebookId)
+          ? activeNotebookId
+          : (nbs[0]?.id ?? null);
+      await selectNotebook(targetNbId);
+    } catch (err) {
+      reportError(err, '刷新工作台数据失败');
+    }
+  }, [activeNotebookId, refreshGlobalMeta, selectNotebook, reportError]);
 
   const jumpToPage = useCallback(
     async (notebookId: string, sectionId: string, pageId: string) => {
@@ -649,6 +692,7 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
     permanentDeletePage,
     emptyTrash,
     reorderPages,
+    reloadAll,
   };
 }
 

@@ -3,25 +3,23 @@ import type { AuthUser, TotpSetupResponse } from '@shared/types';
 import { ApiError, authApi } from '@client/api/client';
 import { burstSparkles } from '@client/utils/effects';
 
-interface SecurityModalProps {
+interface SecuritySettingsPanelProps {
   user: AuthUser;
   softGlow: boolean;
-  onClose: () => void;
   onUserUpdated: (user: AuthUser) => void;
   onToast: (message: string) => void;
 }
 
-export function SecurityModal({
+export function SecuritySettingsPanel({
   user,
   softGlow,
-  onClose,
   onUserUpdated,
   onToast,
-}: SecurityModalProps) {
+}: SecuritySettingsPanelProps) {
   const [setupData, setSetupData] = useState<TotpSetupResponse | null>(null);
   const [confirmCode, setConfirmCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
-  const [showDisableForm, setShowDisableForm] = useState(false);
+  const [tfaAction, setTfaAction] = useState<'disable' | 'reset' | null>(null);
   const [disableMode, setDisableMode] = useState<'password' | 'totp'>('password');
   const [disableSecret, setDisableSecret] = useState('');
   const [tfaLoading, setTfaLoading] = useState(false);
@@ -49,7 +47,7 @@ export function SecurityModal({
     setRecoveryCodes(null);
 
     if (user.totpEnabled) {
-      setShowDisableForm((prev) => !prev);
+      setTfaAction((prev) => (prev === 'disable' ? null : 'disable'));
       setDisableSecret('');
       return;
     }
@@ -92,8 +90,9 @@ export function SecurityModal({
     }
   };
 
-  const handleDisable2fa = async (e: FormEvent) => {
+  const handleDisableOrReset2fa = async (e: FormEvent) => {
     e.preventDefault();
+    if (!tfaAction) return;
     setTfaError(null);
     setTfaLoading(true);
     try {
@@ -102,12 +101,27 @@ export function SecurityModal({
           ? { currentPassword: disableSecret }
           : { totpCode: disableSecret.trim() };
       await authApi.disable2fa(payload);
-      setShowDisableForm(false);
+      const isReset = tfaAction === 'reset';
+      setTfaAction(null);
       setDisableSecret('');
       onUserUpdated({ ...user, totpEnabled: false });
-      onToast('已关闭双因素认证（2FA）');
+
+      if (isReset) {
+        const data = await authApi.setup2fa();
+        setSetupData(data);
+        setConfirmCode('');
+        onToast('已解绑旧 2FA，请扫描新二维码或复制新密钥完成重设');
+      } else {
+        onToast('已关闭双因素认证（2FA）');
+      }
     } catch (err) {
-      setTfaError(err instanceof ApiError ? err.message : '关闭 2FA 失败');
+      setTfaError(
+        err instanceof ApiError
+          ? err.message
+          : tfaAction === 'reset'
+            ? '重设 2FA 失败'
+            : '关闭 2FA 失败',
+      );
     } finally {
       setTfaLoading(false);
     }
@@ -144,58 +158,49 @@ export function SecurityModal({
   const switchOn = user.totpEnabled || Boolean(setupData);
 
   return (
-    <div
-      onClick={onClose}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'rgba(10, 15, 35, 0.45)', backdropFilter: 'blur(8px)' }}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        className="crystal-card w-full max-w-lg max-h-[88dvh] overflow-y-auto rounded-3xl p-6 space-y-5 animate-crystal"
-      >
-        <div className="flex items-center justify-between">
+    <div className="space-y-5">
+      {/* 2FA Section */}
+      <section className="space-y-3">
+        <div
+          className="p-4 rounded-2xl flex items-center justify-between gap-3"
+          style={{ background: 'var(--glass-subtle)', border: '1px solid var(--border-soft)' }}
+        >
           <div>
-            <h3 className="text-base font-extrabold">安全与 2FA 设置</h3>
-            <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              {user.displayName} ({user.username})
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className="w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer"
-            style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
-          >
-            ✕
-          </button>
-        </div>
-
-        {/* 2FA Section */}
-        <section className="space-y-3">
-          <div
-            className="p-4 rounded-2xl flex items-center justify-between gap-3"
-            style={{ background: 'var(--glass-subtle)', border: '1px solid var(--border-soft)' }}
-          >
-            <div>
-              <div className="text-sm font-bold flex items-center gap-2">
-                双因素动态验证码（2FA）
-                <span
-                  className="text-[10px] px-2 py-0.5 rounded-full font-semibold"
-                  style={{
-                    background: user.totpEnabled
-                      ? 'rgba(16, 185, 129, 0.14)'
-                      : 'var(--glass-hover)',
-                    color: user.totpEnabled ? '#10b981' : 'var(--text-muted)',
-                  }}
-                >
-                  {user.totpEnabled ? '已开启' : '未开启'}
-                </span>
-              </div>
-              <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                非强制，按需自主开启（兼容 Google / Microsoft Authenticator）
-              </div>
+            <div className="text-sm font-bold flex items-center gap-2">
+              双因素动态验证码（2FA）
+              <span
+                className="text-[10px] px-2 py-0.5 rounded-full font-semibold"
+                style={{
+                  background: user.totpEnabled
+                    ? 'rgba(16, 185, 129, 0.14)'
+                    : 'var(--glass-hover)',
+                  color: user.totpEnabled ? '#10b981' : 'var(--text-muted)',
+                }}
+              >
+                {user.totpEnabled ? '已开启' : '未开启'}
+              </span>
             </div>
+            <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              非强制，按需自主开启或重设（兼容 Google / Microsoft Authenticator）
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {user.totpEnabled && (
+              <button
+                type="button"
+                disabled={tfaLoading}
+                onClick={() => {
+                  setTfaError(null);
+                  setRecoveryCodes(null);
+                  setDisableSecret('');
+                  setTfaAction((prev) => (prev === 'reset' ? null : 'reset'));
+                }}
+                className="px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
+                style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
+              >
+                重设 2FA
+              </button>
+            )}
             <button
               type="button"
               role="switch"
@@ -207,6 +212,7 @@ export function SecurityModal({
               <span className="crystal-switch-knob" />
             </button>
           </div>
+        </div>
 
           {tfaError && (
             <div
@@ -369,18 +375,27 @@ export function SecurityModal({
             </div>
           )}
 
-          {/* Disable 2FA Verification Form */}
-          {showDisableForm && user.totpEnabled && (
+          {/* Disable / Reset 2FA Verification Form */}
+          {tfaAction && user.totpEnabled && (
             <form
-              onSubmit={handleDisable2fa}
+              onSubmit={handleDisableOrReset2fa}
               className="p-4 rounded-2xl space-y-3 animate-crystal"
               style={{
-                background: 'rgba(244, 63, 94, 0.06)',
-                border: '1px solid rgba(244, 63, 94, 0.24)',
+                background:
+                  tfaAction === 'reset' ? 'rgba(99, 102, 241, 0.08)' : 'rgba(244, 63, 94, 0.06)',
+                border:
+                  tfaAction === 'reset'
+                    ? '1px solid rgba(99, 102, 241, 0.28)'
+                    : '1px solid rgba(244, 63, 94, 0.24)',
               }}
             >
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-rose-500">关闭 2FA 安全确认</span>
+                <span
+                  className="text-xs font-bold"
+                  style={{ color: tfaAction === 'reset' ? 'var(--brand)' : '#f43f5e' }}
+                >
+                  {tfaAction === 'reset' ? '重设 2FA 安全确认' : '关闭 2FA 安全确认'}
+                </span>
                 <button
                   type="button"
                   onClick={() => {
@@ -418,9 +433,11 @@ export function SecurityModal({
                 <button
                   type="submit"
                   disabled={tfaLoading}
-                  className="px-4 py-2 rounded-2xl text-xs font-bold text-white bg-rose-500 hover:bg-rose-600 cursor-pointer shrink-0"
+                  className={`px-4 py-2 rounded-2xl text-xs font-bold text-white cursor-pointer shrink-0 ${
+                    tfaAction === 'reset' ? 'btn-crystal' : 'bg-rose-500 hover:bg-rose-600'
+                  }`}
                 >
-                  {tfaLoading ? '处理中...' : '确认关闭'}
+                  {tfaLoading ? '处理中...' : tfaAction === 'reset' ? '验证并重设' : '确认关闭'}
                 </button>
               </div>
             </form>
@@ -505,6 +522,54 @@ export function SecurityModal({
             </div>
           </form>
         </section>
+    </div>
+  );
+}
+
+interface SecurityModalProps extends SecuritySettingsPanelProps {
+  onClose: () => void;
+}
+
+export function SecurityModal({
+  user,
+  softGlow,
+  onClose,
+  onUserUpdated,
+  onToast,
+}: SecurityModalProps) {
+  return (
+    <div
+      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: 'rgba(10, 15, 35, 0.45)', backdropFilter: 'blur(8px)' }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="crystal-card w-full max-w-lg max-h-[88dvh] overflow-y-auto rounded-3xl p-6 space-y-5 animate-crystal"
+      >
+        <div className="flex items-center justify-between">
+          <div>
+            <h3 className="text-base font-extrabold">安全与 2FA 设置</h3>
+            <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+              {user.displayName} ({user.username})
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer"
+            style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
+          >
+            ✕
+          </button>
+        </div>
+        <SecuritySettingsPanel
+          user={user}
+          softGlow={softGlow}
+          onUserUpdated={onUserUpdated}
+          onToast={onToast}
+        />
       </div>
     </div>
   );

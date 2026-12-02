@@ -59,6 +59,18 @@ export const adminUpdateStatusSchema = z.object({
   status: z.enum(['active', 'disabled']),
 });
 
+export const adminImportOverwriteFieldsSchema = z.object({
+  totpCode: z.string().trim().min(6, '请输入 2FA 验证码或备用恢复码').max(24, '验证码格式不正确'),
+  isRecoveryCode: z.boolean().optional().default(false),
+  newAdminUsername: usernameSchema,
+  newAdminDisplayName: z
+    .string()
+    .trim()
+    .min(1, '请输入新管理员姓名')
+    .max(60, '姓名长度不能超过 60 个字符'),
+  newAdminPassword: passwordSchema,
+});
+
 export const auditLogsQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(20),

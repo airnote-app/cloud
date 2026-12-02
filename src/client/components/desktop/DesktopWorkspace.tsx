@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useRef, useState } from 'react';
+import { type DragEvent, type MouseEvent, useEffect, useRef, useState } from 'react';
 import {
   GEM_COLORS,
   type AuthUser,
@@ -6,6 +6,7 @@ import {
   type PageSummary,
   type SectionItem,
 } from '@shared/types';
+import { notesApi } from '@client/api/client';
 import { BrandLogo } from '@client/components/BrandLogo';
 import { NoteEditor } from '@client/components/editor/NoteEditor';
 import {
@@ -15,19 +16,23 @@ import {
 } from '@client/components/modals/NoteModals';
 import { type WorkspaceController, formatRelativeTime } from '@client/stores/useWorkspace';
 import { burstSparkles } from '@client/utils/effects';
+import {
+  buildPageMarkdownDocument,
+  copyTextToClipboard,
+  downloadTextFile,
+  sanitizeMarkdownFilename,
+  tiptapJsonToMarkdown,
+} from '@client/utils/markdown';
 
 type ListViewMode = 'section' | 'pinned' | 'trash';
 
 interface DesktopWorkspaceProps {
   user: AuthUser;
   workspace: WorkspaceController;
-  theme: 'light' | 'dark';
   softGlow: boolean;
-  onToggleTheme: (e?: MouseEvent) => void;
-  onToggleGlow: (e?: MouseEvent) => void;
   onOpenSearch: () => void;
   onOpenSecurity: () => void;
-  onOpenAdmin: () => void;
+  onOpenSettings: () => void;
   onLogout: () => void;
   onToast: (message: string) => void;
 }
@@ -35,22 +40,40 @@ interface DesktopWorkspaceProps {
 export function DesktopWorkspace({
   user,
   workspace,
-  theme,
   softGlow,
-  onToggleTheme,
-  onToggleGlow,
   onOpenSearch,
   onOpenSecurity,
-  onOpenAdmin,
+  onOpenSettings,
   onLogout,
   onToast,
 }: DesktopWorkspaceProps) {
   const [focusMode, setFocusMode] = useState(false);
+  const [notebookColCollapsed, setNotebookColCollapsed] = useState<boolean>(
+    () => localStorage.getItem('airnote-nb-collapsed') === '1',
+  );
   const [listMode, setListMode] = useState<ListViewMode>('section');
   const [pageFilter, setPageFilter] = useState('');
   const [nbPopoverOpen, setNbPopoverOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [openPageMenuId, setOpenPageMenuId] = useState<string | null>(null);
+
+  // Drag-and-drop state for sections & pages
+  const [dragSecId, setDragSecId] = useState<string | null>(null);
+  const [dragOverSec, setDragOverSec] = useState<{ id: string; pos: 'before' | 'after' } | null>(
+    null,
+  );
+  const [dragPageId, setDragPageId] = useState<string | null>(null);
+  const [dragOverPage, setDragOverPage] = useState<{ id: string; pos: 'before' | 'after' } | null>(
+    null,
+  );
+
+  const toggleNotebookColumn = () => {
+    setNotebookColCollapsed((prev) => {
+      const next = !prev;
+      localStorage.setItem('airnote-nb-collapsed', next ? '1' : '0');
+      return next;
+    });
+  };
 
   // Dialogs
   const [nbDialog, setNbDialog] = useState<{ mode: 'create' | 'edit'; item?: NotebookItem } | null>(
@@ -135,6 +158,132 @@ export function DesktopWorkspace({
     await workspace.reorderPages(activeSection.id, ids);
   };
 
+  const handleSectionDragStart = (e: DragEvent, secId: string) => {
+    setDragSecId(secId);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', secId);
+  };
+
+  const handleSectionDragOver = (e: DragEvent, targetId: string) => {
+    if (!dragSecId || dragSecId === targetId) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const pos: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    setDragOverSec((prev) =>
+      prev && prev.id === targetId && prev.pos === pos ? prev : { id: targetId, pos },
+    );
+  };
+
+  const handleSectionDrop = async (e: DragEvent, targetId: string) => {
+    e.preventDefault();
+    if (!activeNotebook || !dragSecId || dragSecId === targetId) {
+      setDragSecId(null);
+      setDragOverSec(null);
+      return;
+    }
+    const pos = dragOverSec?.id === targetId ? dragOverSec.pos : 'after';
+    const ids = sections.map((s) => s.id).filter((id) => id !== dragSecId);
+    const targetIdx = ids.indexOf(targetId);
+    if (targetIdx === -1) {
+      setDragSecId(null);
+      setDragOverSec(null);
+      return;
+    }
+    const insertIdx = pos === 'before' ? targetIdx : targetIdx + 1;
+    ids.splice(insertIdx, 0, dragSecId);
+    setDragSecId(null);
+    setDragOverSec(null);
+    await workspace.reorderSections(activeNotebook.id, ids);
+  };
+
+  const handlePageDragStart = (e: DragEvent, pageId: string) => {
+    if (pageFilter.trim()) return;
+    setDragPageId(pageId);
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', pageId);
+  };
+
+  const handlePageDragOver = (e: DragEvent, targetId: string) => {
+    if (!dragPageId || dragPageId === targetId || pageFilter.trim()) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const pos: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+    setDragOverPage((prev) =>
+      prev && prev.id === targetId && prev.pos === pos ? prev : { id: targetId, pos },
+    );
+  };
+
+  const handlePageDrop = async (e: DragEvent, targetId: string) => {
+    e.preventDefault();
+    if (!activeSection || !dragPageId || dragPageId === targetId || pageFilter.trim()) {
+      setDragPageId(null);
+      setDragOverPage(null);
+      return;
+    }
+    const pos = dragOverPage?.id === targetId ? dragOverPage.pos : 'after';
+    const draggedPage = pages.find((p) => p.id === dragPageId);
+    // If dragging a top-level parent page, move its direct child subpages along with it
+    const movingIds =
+      draggedPage && !draggedPage.parentPageId
+        ? [dragPageId, ...pages.filter((p) => p.parentPageId === dragPageId).map((p) => p.id)]
+        : [dragPageId];
+
+    if (movingIds.includes(targetId)) {
+      setDragPageId(null);
+      setDragOverPage(null);
+      return;
+    }
+
+    const remainingIds = pages.map((p) => p.id).filter((id) => !movingIds.includes(id));
+    const targetIdx = remainingIds.indexOf(targetId);
+    if (targetIdx === -1) {
+      setDragPageId(null);
+      setDragOverPage(null);
+      return;
+    }
+    const insertIdx = pos === 'before' ? targetIdx : targetIdx + 1;
+    remainingIds.splice(insertIdx, 0, ...movingIds);
+    setDragPageId(null);
+    setDragOverPage(null);
+    await workspace.reorderPages(activeSection.id, remainingIds);
+  };
+
+  const handleCopyEditorContent = async (evt: MouseEvent) => {
+    if (!activePage) return;
+    const md = tiptapJsonToMarkdown(activePage.contentJson, activePage.contentText);
+    const textToCopy = md || activePage.contentText || '';
+    if (!textToCopy.trim()) {
+      onToast('当前编辑器内容为空');
+      return;
+    }
+    const ok = await copyTextToClipboard(textToCopy);
+    if (ok) {
+      burstSparkles(evt, softGlow);
+      onToast('✦ 已一键复制编辑器内容');
+    } else {
+      onToast('复制失败，请检查剪贴板权限');
+    }
+  };
+
+  const handleExportPageMarkdown = async (pageId: string, evt?: MouseEvent) => {
+    try {
+      let detail = activePage && activePage.id === pageId ? activePage : null;
+      if (!detail) {
+        const res = await notesApi.getPage(pageId);
+        detail = res.page;
+      }
+      const mdDoc = buildPageMarkdownDocument(detail);
+      const filename = sanitizeMarkdownFilename(detail.title);
+      downloadTextFile(filename, mdDoc);
+      if (evt) burstSparkles(evt, softGlow);
+      onToast(`✦ 已导出「${filename}」`);
+    } catch {
+      onToast('导出 Markdown 失败');
+    }
+  };
+
   const syncBadge =
     syncStatus === 'saving'
       ? { dot: 'text-indigo-400', label: '正在保存...' }
@@ -147,31 +296,50 @@ export function DesktopWorkspace({
   return (
     <main className="hidden md:flex relative z-10 flex-1 h-[100dvh] overflow-hidden p-3 gap-3">
       {/* ==================== Left Column: Notebooks & Sections ==================== */}
-      {!focusMode && (
+      {!focusMode && !notebookColCollapsed && (
         <aside className="crystal-panel specular-track w-[256px] shrink-0 rounded-3xl flex flex-col h-full">
-          {/* Top Brand + ⌘K Search */}
-          <div className="px-4 pt-4 pb-2 flex items-center justify-between shrink-0">
-            <div className="flex items-center gap-2">
+          {/* Top Brand + ⌘K Search + Collapse Notebook Column */}
+          <div className="px-4 pt-4 pb-2 flex items-center justify-between gap-1.5 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
               <BrandLogo size="sm" />
-              <span className="font-extrabold text-[15px] tracking-tight">AirNote</span>
+              <span className="font-extrabold text-[15px] tracking-tight truncate">AirNote</span>
             </div>
-            <button
-              type="button"
-              onClick={onOpenSearch}
-              className="px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer flex items-center gap-1"
-              style={{
-                background: 'var(--glass-subtle)',
-                border: '1px solid var(--border-soft)',
-                color: 'var(--text-secondary)',
-              }}
-              title="全局搜索 (⌘K)"
-            >
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                <circle cx="11" cy="11" r="8" />
-                <path d="m21 21-4.3-4.3" />
-              </svg>
-              <span className="font-mono-num text-[10px]">⌘K</span>
-            </button>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={onOpenSearch}
+                className="px-2 py-1 rounded-lg text-[11px] font-medium cursor-pointer flex items-center gap-1"
+                style={{
+                  background: 'var(--glass-subtle)',
+                  border: '1px solid var(--border-soft)',
+                  color: 'var(--text-secondary)',
+                }}
+                title="全局搜索 (⌘K)"
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <circle cx="11" cy="11" r="8" />
+                  <path d="m21 21-4.3-4.3" />
+                </svg>
+                <span className="font-mono-num text-[10px]">⌘K</span>
+              </button>
+              <button
+                type="button"
+                onClick={toggleNotebookColumn}
+                className="w-7 h-7 rounded-lg flex items-center justify-center cursor-pointer transition-colors hover:bg-black/5"
+                style={{
+                  background: 'var(--glass-subtle)',
+                  border: '1px solid var(--border-soft)',
+                  color: 'var(--text-secondary)',
+                }}
+                title="收起记事本列"
+                aria-label="收起记事本列"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                  <path d="m11 17-5-5 5-5" />
+                  <path d="m18 17-5-5 5-5" />
+                </svg>
+              </button>
+            </div>
           </div>
 
           {/* Notebook Dropdown Switcher (floating popover, never expands sidebar!) */}
@@ -364,16 +532,43 @@ export function DesktopWorkspace({
             ) : (
               sections.map((sec, idx) => {
                 const isActive = listMode === 'section' && sec.id === activeSection?.id;
+                const isDragging = dragSecId === sec.id;
+                const dropPos = dragOverSec?.id === sec.id ? dragOverSec.pos : null;
                 return (
                   <div
                     key={sec.id}
-                    className="group flex items-center justify-between px-2.5 py-2 rounded-2xl transition-all"
+                    draggable
+                    onDragStart={(e) => handleSectionDragStart(e, sec.id)}
+                    onDragOver={(e) => handleSectionDragOver(e, sec.id)}
+                    onDragLeave={() =>
+                      setDragOverSec((prev) => (prev?.id === sec.id ? null : prev))
+                    }
+                    onDrop={(e) => void handleSectionDrop(e, sec.id)}
+                    onDragEnd={() => {
+                      setDragSecId(null);
+                      setDragOverSec(null);
+                    }}
+                    className={`relative group flex items-center justify-between px-2.5 py-2 rounded-2xl transition-all cursor-grab active:cursor-grabbing ${
+                      isDragging ? 'opacity-40 scale-[0.98]' : ''
+                    }`}
                     style={{
                       background: isActive ? 'var(--glass-active)' : 'transparent',
                       border: `1px solid ${isActive ? 'var(--rim-outer)' : 'transparent'}`,
                       boxShadow: isActive ? `0 8px 18px -8px ${sec.color}50` : 'none',
                     }}
                   >
+                    {dropPos === 'before' && (
+                      <div
+                        className="pointer-events-none absolute left-2 right-2 -top-[2px] h-[2px] rounded-full"
+                        style={{ background: 'var(--brand)' }}
+                      />
+                    )}
+                    {dropPos === 'after' && (
+                      <div
+                        className="pointer-events-none absolute left-2 right-2 -bottom-[2px] h-[2px] rounded-full"
+                        style={{ background: 'var(--brand)' }}
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -491,55 +686,23 @@ export function DesktopWorkspace({
                   type="button"
                   onClick={() => {
                     setUserMenuOpen(false);
+                    onOpenSettings();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer text-left hover:bg-black/5"
+                  style={{ color: 'var(--brand)' }}
+                >
+                  <span>⚙️</span> 设置
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserMenuOpen(false);
                     onOpenSecurity();
                   }}
                   className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer text-left hover:bg-black/5"
                 >
                   <span>🛡️</span> 安全与 2FA 设置
                 </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    onToggleTheme(e);
-                    setUserMenuOpen(false);
-                  }}
-                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium cursor-pointer text-left hover:bg-black/5"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <span>{theme === 'light' ? '🌙' : '💎'}</span> 切换深浅外观
-                  </span>
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                    {theme === 'light' ? '浅色' : '深色'}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    onToggleGlow(e);
-                    setUserMenuOpen(false);
-                  }}
-                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium cursor-pointer text-left hover:bg-black/5"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <span>✦</span> 光效强度
-                  </span>
-                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                    {softGlow ? '柔和' : '璀璨'}
-                  </span>
-                </button>
-                {user.role === 'admin' && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setUserMenuOpen(false);
-                      onOpenAdmin();
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer text-left"
-                    style={{ color: 'var(--brand)' }}
-                  >
-                    <span>👥</span> 管理员控制台
-                  </button>
-                )}
                 <div className="my-1" style={{ borderTop: '1px solid var(--border-soft)' }} />
                 <button
                   type="button"
@@ -564,6 +727,25 @@ export function DesktopWorkspace({
             <>
               <div className="p-3.5 pb-2.5 flex items-center justify-between gap-2 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
+                  {notebookColCollapsed && (
+                    <button
+                      type="button"
+                      onClick={toggleNotebookColumn}
+                      className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer transition-colors hover:bg-black/5"
+                      style={{
+                        background: 'var(--glass-subtle)',
+                        border: '1px solid var(--border-soft)',
+                        color: 'var(--brand)',
+                      }}
+                      title="展开记事本列"
+                      aria-label="展开记事本列"
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                        <path d="m13 17 5-5-5-5" />
+                        <path d="m6 17 5-5-5-5" />
+                      </svg>
+                    </button>
+                  )}
                   {activeSection && (
                     <span
                       className="w-3 h-3 rounded-full shrink-0 gem-facet"
@@ -620,16 +802,44 @@ export function DesktopWorkspace({
                   filteredPages.map((p, idx) => {
                     const isActive = activePage?.id === p.id;
                     const menuOpen = openPageMenuId === p.id;
+                    const canDrag = !pageFilter.trim();
+                    const isDragging = dragPageId === p.id;
+                    const dropPos = dragOverPage?.id === p.id ? dragOverPage.pos : null;
                     return (
                       <div
                         key={p.id}
-                        className={`relative group rounded-2xl transition-all ${p.parentPageId ? 'pl-3' : ''}`}
+                        draggable={canDrag}
+                        onDragStart={(e) => handlePageDragStart(e, p.id)}
+                        onDragOver={(e) => handlePageDragOver(e, p.id)}
+                        onDragLeave={() =>
+                          setDragOverPage((prev) => (prev?.id === p.id ? null : prev))
+                        }
+                        onDrop={(e) => void handlePageDrop(e, p.id)}
+                        onDragEnd={() => {
+                          setDragPageId(null);
+                          setDragOverPage(null);
+                        }}
+                        className={`relative group rounded-2xl transition-all ${p.parentPageId ? 'pl-3' : ''} ${
+                          canDrag ? 'cursor-grab active:cursor-grabbing' : ''
+                        } ${isDragging ? 'opacity-40 scale-[0.98]' : ''}`}
                         style={{
                           background: isActive ? 'var(--glass-active)' : 'transparent',
                           border: `1px solid ${isActive ? 'var(--rim-outer)' : 'transparent'}`,
                           boxShadow: isActive ? 'var(--shadow-pill)' : 'none',
                         }}
                       >
+                        {dropPos === 'before' && (
+                          <div
+                            className="pointer-events-none absolute left-2 right-2 -top-[2px] h-[2px] rounded-full"
+                            style={{ background: 'var(--brand)' }}
+                          />
+                        )}
+                        {dropPos === 'after' && (
+                          <div
+                            className="pointer-events-none absolute left-2 right-2 -bottom-[2px] h-[2px] rounded-full"
+                            style={{ background: 'var(--brand)' }}
+                          />
+                        )}
                         <div className="flex items-start justify-between gap-1 p-3">
                           <button
                             type="button"
@@ -698,6 +908,16 @@ export function DesktopWorkspace({
                             </button>
                             <button
                               type="button"
+                              onClick={(e) => {
+                                setOpenPageMenuId(null);
+                                void handleExportPageMarkdown(p.id, e);
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
+                            >
+                              ↓ 导出 Markdown
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => {
                                 setOpenPageMenuId(null);
                                 setMoveTargetPage(p);
@@ -752,9 +972,30 @@ export function DesktopWorkspace({
           ) : listMode === 'pinned' ? (
             <>
               <div className="p-3.5 pb-2.5 flex items-center justify-between shrink-0">
-                <h2 className="text-sm font-bold flex items-center gap-1.5">
-                  <span className="text-amber-400">★</span> 星标置顶 ({pinnedPages.length})
-                </h2>
+                <div className="flex items-center gap-2 min-w-0">
+                  {notebookColCollapsed && (
+                    <button
+                      type="button"
+                      onClick={toggleNotebookColumn}
+                      className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
+                      style={{
+                        background: 'var(--glass-subtle)',
+                        border: '1px solid var(--border-soft)',
+                        color: 'var(--brand)',
+                      }}
+                      title="展开记事本列"
+                      aria-label="展开记事本列"
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                        <path d="m13 17 5-5-5-5" />
+                        <path d="m6 17 5-5-5-5" />
+                      </svg>
+                    </button>
+                  )}
+                  <h2 className="text-sm font-bold flex items-center gap-1.5">
+                    <span className="text-amber-400">★</span> 星标置顶 ({pinnedPages.length})
+                  </h2>
+                </div>
                 <button
                   type="button"
                   onClick={() => setListMode('section')}
@@ -797,7 +1038,28 @@ export function DesktopWorkspace({
           ) : (
             <>
               <div className="p-3.5 pb-2.5 flex items-center justify-between shrink-0">
-                <h2 className="text-sm font-bold">🗑 回收站 ({trashPages.length})</h2>
+                <div className="flex items-center gap-2 min-w-0">
+                  {notebookColCollapsed && (
+                    <button
+                      type="button"
+                      onClick={toggleNotebookColumn}
+                      className="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 cursor-pointer"
+                      style={{
+                        background: 'var(--glass-subtle)',
+                        border: '1px solid var(--border-soft)',
+                        color: 'var(--brand)',
+                      }}
+                      title="展开记事本列"
+                      aria-label="展开记事本列"
+                    >
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                        <path d="m13 17 5-5-5-5" />
+                        <path d="m6 17 5-5-5-5" />
+                      </svg>
+                    </button>
+                  )}
+                  <h2 className="text-sm font-bold">🗑 回收站 ({trashPages.length})</h2>
+                </div>
                 <div className="flex items-center gap-2">
                   {trashPages.length > 0 && (
                     <button
@@ -938,6 +1200,41 @@ export function DesktopWorkspace({
                 >
                   <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
                 </svg>
+              </button>
+              <button
+                type="button"
+                onClick={(e) => void handleCopyEditorContent(e)}
+                className="px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer flex items-center gap-1"
+                style={{
+                  background: 'var(--glass-subtle)',
+                  border: '1px solid var(--border-soft)',
+                  color: 'var(--text-secondary)',
+                }}
+                title="一键复制编辑器内容"
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+                  <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+                </svg>
+                复制
+              </button>
+              <button
+                type="button"
+                onClick={(e) => void handleExportPageMarkdown(activePage.id, e)}
+                className="px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer flex items-center gap-1"
+                style={{
+                  background: 'var(--glass-subtle)',
+                  border: '1px solid var(--border-soft)',
+                  color: 'var(--text-secondary)',
+                }}
+                title="导出为 Markdown (.md)"
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" x2="12" y1="15" y2="3" />
+                </svg>
+                导出 MD
               </button>
               <button
                 type="button"

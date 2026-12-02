@@ -24,6 +24,7 @@ npm run backup       # SQLite WAL 在线热备份
 ```
 
 **修改代码后的最低交付门槛**：至少确保 `npm run typecheck`、`npm test` 通过；涉及构建/路由/前端静态托管改动时同时运行 `npm run build`。
+**版本发布约定**：每次发布新版本（线上部署或 Pake 桌面端打包）前，必须按语义化版本递增 `package.json` 中的 `version`。网页版「设置 → 关于」与 `deploy/build-desktop-pake.sh` 均自动读取 `package.json` 的 `version`，确保网页版与 Pake 桌面端版本号始终保持一致。
 
 ## 3. 绝对不可违反的红线
 

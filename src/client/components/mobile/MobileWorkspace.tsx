@@ -6,6 +6,7 @@ import {
   type PageSummary,
   type SectionItem,
 } from '@shared/types';
+import { notesApi } from '@client/api/client';
 import { BrandLogo } from '@client/components/BrandLogo';
 import { NoteEditor } from '@client/components/editor/NoteEditor';
 import {
@@ -15,6 +16,13 @@ import {
 } from '@client/components/modals/NoteModals';
 import { type WorkspaceController, formatRelativeTime } from '@client/stores/useWorkspace';
 import { burstSparkles, triggerEntranceSheen } from '@client/utils/effects';
+import {
+  buildPageMarkdownDocument,
+  copyTextToClipboard,
+  downloadTextFile,
+  sanitizeMarkdownFilename,
+  tiptapJsonToMarkdown,
+} from '@client/utils/markdown';
 
 export type MobileScreen = 'notebooks' | 'sections' | 'pages' | 'editor';
 
@@ -23,13 +31,10 @@ interface MobileWorkspaceProps {
   workspace: WorkspaceController;
   screen: MobileScreen;
   onScreenChange: (screen: MobileScreen) => void;
-  theme: 'light' | 'dark';
   softGlow: boolean;
-  onToggleTheme: (e?: MouseEvent) => void;
-  onToggleGlow: (e?: MouseEvent) => void;
   onOpenSearch: () => void;
   onOpenSecurity: () => void;
-  onOpenAdmin: () => void;
+  onOpenSettings: () => void;
   onLogout: () => void;
   onToast: (message: string) => void;
 }
@@ -39,13 +44,10 @@ export function MobileWorkspace({
   workspace,
   screen,
   onScreenChange,
-  theme,
   softGlow,
-  onToggleTheme,
-  onToggleGlow,
   onOpenSearch,
   onOpenSecurity,
-  onOpenAdmin,
+  onOpenSettings,
   onLogout,
   onToast,
 }: MobileWorkspaceProps) {
@@ -120,6 +122,48 @@ export function MobileWorkspace({
     if (created) {
       onScreenChange('editor');
       window.setTimeout(() => titleInputRef.current?.focus(), 80);
+    }
+  };
+
+  const handleMobileCopyContent = async (target: PageSummary, e: MouseEvent) => {
+    try {
+      let detail = activePage && activePage.id === target.id ? activePage : null;
+      if (!detail) {
+        const res = await notesApi.getPage(target.id);
+        detail = res.page;
+      }
+      const md = tiptapJsonToMarkdown(detail.contentJson, detail.contentText);
+      const textToCopy = md || detail.contentText || '';
+      if (!textToCopy.trim()) {
+        onToast('当前页面内容为空');
+        return;
+      }
+      const ok = await copyTextToClipboard(textToCopy);
+      if (ok) {
+        burstSparkles(e, softGlow);
+        onToast('✦ 已一键复制编辑器内容');
+      } else {
+        onToast('复制失败，请检查剪贴板权限');
+      }
+    } catch {
+      onToast('复制内容失败');
+    }
+  };
+
+  const handleMobileExportMarkdown = async (target: PageSummary, e: MouseEvent) => {
+    try {
+      let detail = activePage && activePage.id === target.id ? activePage : null;
+      if (!detail) {
+        const res = await notesApi.getPage(target.id);
+        detail = res.page;
+      }
+      const mdDoc = buildPageMarkdownDocument(detail);
+      const filename = sanitizeMarkdownFilename(detail.title);
+      downloadTextFile(filename, mdDoc);
+      burstSparkles(e, softGlow);
+      onToast(`✦ 已导出「${filename}」`);
+    } catch {
+      onToast('导出 Markdown 失败');
     }
   };
 
@@ -908,6 +952,30 @@ export function MobileWorkspace({
             </button>
             <button
               type="button"
+              onClick={(e) => {
+                const target = actionPage;
+                setActionPage(null);
+                void handleMobileCopyContent(target, e);
+              }}
+              className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
+              style={{ background: 'var(--glass-subtle)' }}
+            >
+              📋 一键复制内容
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                const target = actionPage;
+                setActionPage(null);
+                void handleMobileExportMarkdown(target, e);
+              }}
+              className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
+              style={{ background: 'var(--glass-subtle)' }}
+            >
+              ↓ 导出 Markdown (.md)
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 const target = actionPage;
                 setActionPage(null);
@@ -973,6 +1041,18 @@ export function MobileWorkspace({
               type="button"
               onClick={() => {
                 setUserSheetOpen(false);
+                onOpenSettings();
+              }}
+              className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-bold cursor-pointer"
+              style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
+            >
+              <span>⚙️ 设置</span>
+              <span>›</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setUserSheetOpen(false);
                 onOpenSecurity();
               }}
               className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
@@ -980,34 +1060,6 @@ export function MobileWorkspace({
             >
               <span>🛡️ 安全与 2FA 设置</span>
               <span style={{ color: 'var(--text-muted)' }}>›</span>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                onToggleTheme(e);
-                setUserSheetOpen(false);
-              }}
-              className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
-              style={{ background: 'var(--glass-subtle)' }}
-            >
-              <span>{theme === 'light' ? '🌙' : '💎'} 切换浅色 / 深色外观</span>
-              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                {theme === 'light' ? '浅色' : '深色'}
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                onToggleGlow(e);
-                setUserSheetOpen(false);
-              }}
-              className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
-              style={{ background: 'var(--glass-subtle)' }}
-            >
-              <span>✦ 光效强度</span>
-              <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                {softGlow ? '柔和' : '璀璨'}
-              </span>
             </button>
             <button
               type="button"
@@ -1023,20 +1075,6 @@ export function MobileWorkspace({
                 {trashPages.length}
               </span>
             </button>
-            {user.role === 'admin' && (
-              <button
-                type="button"
-                onClick={() => {
-                  setUserSheetOpen(false);
-                  onOpenAdmin();
-                }}
-                className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-bold cursor-pointer"
-                style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
-              >
-                <span>👥 管理员控制台</span>
-                <span>›</span>
-              </button>
-            )}
             <button
               type="button"
               onClick={() => {

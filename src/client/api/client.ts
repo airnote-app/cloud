@@ -1,5 +1,6 @@
 import type {
   AdminCreateUserResponse,
+  AdminImportDataResponse,
   AdminResetPasswordResponse,
   AdminUserItem,
   ApiErrorResponse,
@@ -143,6 +144,73 @@ export const adminApi = {
     return request(`/api/admin/users/${encodeURIComponent(id)}/reset-2fa`, {
       method: 'POST',
     });
+  },
+
+  deleteUser(id: string): Promise<{ ok: true }> {
+    return request(`/api/admin/users/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  async exportData(): Promise<{ blob: Blob; filename: string }> {
+    const res = await fetch('/api/admin/data/export', {
+      method: 'GET',
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => null)) as ApiErrorResponse | null;
+      throw new ApiError(
+        res.status,
+        data?.error?.code || 'EXPORT_ERROR',
+        data?.error?.message || `导出失败 (${res.status})`,
+      );
+    }
+    const disposition = res.headers.get('content-disposition') ?? '';
+    const match = disposition.match(/filename="([^"]+)"/);
+    const filename = match?.[1] || `airnote-backup-${Date.now()}.airnote`;
+    const blob = await res.blob();
+    return { blob, filename };
+  },
+
+  async importData(payload: {
+    file: File;
+    mode: 'merge' | 'overwrite';
+    totpCode?: string;
+    isRecoveryCode?: boolean;
+    newAdminUsername?: string;
+    newAdminDisplayName?: string;
+    newAdminPassword?: string;
+  }): Promise<AdminImportDataResponse> {
+    const form = new FormData();
+    form.append('file', payload.file);
+    form.append('mode', payload.mode);
+    if (payload.mode === 'overwrite') {
+      form.append('totpCode', payload.totpCode ?? '');
+      form.append('isRecoveryCode', String(Boolean(payload.isRecoveryCode)));
+      form.append('newAdminUsername', payload.newAdminUsername ?? '');
+      form.append('newAdminDisplayName', payload.newAdminDisplayName ?? '');
+      form.append('newAdminPassword', payload.newAdminPassword ?? '');
+    }
+
+    const res = await fetch('/api/admin/data/import', {
+      method: 'POST',
+      body: form,
+      credentials: 'include',
+    });
+    const data = (await res.json().catch(() => null)) as
+      | AdminImportDataResponse
+      | ApiErrorResponse
+      | null;
+    if (!res.ok) {
+      const errPayload = (data as ApiErrorResponse | null)?.error;
+      throw new ApiError(
+        res.status,
+        errPayload?.code || 'IMPORT_ERROR',
+        errPayload?.message || `导入失败 (${res.status})`,
+        errPayload?.details,
+      );
+    }
+    return data as AdminImportDataResponse;
   },
 
   listAuditLogs(params: { page?: number; pageSize?: number; action?: string } = {}): Promise<PaginatedAuditLogsResponse> {
