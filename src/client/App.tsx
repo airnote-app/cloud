@@ -183,7 +183,9 @@ export function App() {
         </main>
       ) : !user ? (
         <LoginPage
+          theme={theme}
           softGlow={softGlow}
+          onSetTheme={handleSetTheme}
           onAuthenticated={(authedUser) => {
             setMobileScreen('notebooks');
             setUser(authedUser);

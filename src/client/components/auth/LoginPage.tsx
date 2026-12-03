@@ -1,16 +1,41 @@
-import { type ClipboardEvent, type FormEvent, type KeyboardEvent, useRef, useState } from 'react';
-import type { AuthUser } from '@shared/types';
-import { ApiError, authApi } from '@client/api/client';
+import {
+  type ClipboardEvent,
+  type FormEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
+import { Download, Laptop, Lock, Moon, ShieldCheck, Sparkles, Sun } from 'lucide-react';
+import type { AuthUser, PortalInfoResponse } from '@shared/types';
+import { ApiError, authApi, portalApi } from '@client/api/client';
 import { BrandLogo } from '@client/components/BrandLogo';
 import { burstSparkles } from '@client/utils/effects';
 
 interface LoginPageProps {
+  theme: 'light' | 'dark';
   softGlow: boolean;
+  onSetTheme: (next: 'light' | 'dark', evt?: MouseEvent) => void;
   onAuthenticated: (user: AuthUser) => void;
   onToast: (message: string) => void;
 }
 
-export function LoginPage({ softGlow, onAuthenticated, onToast }: LoginPageProps) {
+function formatFileSize(bytes: number | null): string | null {
+  if (!bytes || bytes <= 0) return null;
+  if (bytes >= 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+export function LoginPage({
+  theme,
+  softGlow,
+  onSetTheme,
+  onAuthenticated,
+  onToast,
+}: LoginPageProps) {
   const [step, setStep] = useState<'password' | '2fa'>('password');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -20,8 +45,25 @@ export function LoginPage({ softGlow, onAuthenticated, onToast }: LoginPageProps
   const [recoveryCode, setRecoveryCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [portalInfo, setPortalInfo] = useState<PortalInfoResponse | null>(null);
 
   const digitRefs = useRef<Array<HTMLInputElement | null>>([]);
+  const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.2.0';
+
+  useEffect(() => {
+    let active = true;
+    portalApi
+      .info()
+      .then((res) => {
+        if (active) setPortalInfo(res);
+      })
+      .catch(() => {
+        // Ignore portal info fetch failure so login stays uninterrupted
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handlePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -132,214 +174,384 @@ export function LoginPage({ softGlow, onAuthenticated, onToast }: LoginPageProps
     }
   };
 
-  return (
-    <main className="relative z-10 flex-1 flex items-center justify-center p-4 sm:p-6 min-h-[100dvh]">
-      <div className="crystal-card specular-track w-full max-w-[420px] rounded-[32px] p-7 sm:p-8 animate-crystal">
-        <div className="flex flex-col items-center text-center mb-7">
-          <div className="mb-4">
-            <BrandLogo size="lg" />
-          </div>
-          <h1 className="text-2xl font-extrabold tracking-tight">AirNote</h1>
-          <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
-            私密、轻盈的多端云端记事本
-          </p>
+  const desktopClient = portalInfo?.desktopClient;
+  const desktopSizeLabel = formatFileSize(desktopClient?.sizeBytes ?? null);
+
+  const clientDownloadCard = (
+    <div
+      className="crystal-card rounded-3xl p-4 sm:p-5 flex items-center justify-between gap-4"
+      style={{
+        background: 'var(--glass-panel)',
+        border: '1px solid var(--border-soft)',
+      }}
+    >
+      <div className="flex items-center gap-3.5 min-w-0">
+        <div
+          className="w-10 h-10 rounded-2xl flex items-center justify-center shrink-0"
+          style={{
+            background: 'var(--brand-soft)',
+            border: '1px solid var(--border-strong)',
+            color: 'var(--brand)',
+          }}
+        >
+          <Laptop className="w-5 h-5" />
         </div>
-
-        {error && (
-          <div
-            className="mb-4 px-3.5 py-2.5 rounded-2xl text-xs font-medium leading-relaxed animate-crystal"
-            style={{
-              background: 'rgba(244, 63, 94, 0.12)',
-              border: '1px solid rgba(244, 63, 94, 0.30)',
-              color: '#f43f5e',
-            }}
-          >
-            {error}
-          </div>
-        )}
-
-        {step === 'password' ? (
-          <form onSubmit={handlePasswordSubmit} className="space-y-4">
-            <div>
-              <label
-                htmlFor="login-username"
-                className="block text-xs font-semibold mb-1.5"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                账号 / 邮箱
-              </label>
-              <input
-                id="login-username"
-                type="text"
-                autoComplete="username"
-                required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-                placeholder="请输入受邀登录账号"
-                className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
-                style={{
-                  background: 'var(--glass-input)',
-                  border: '1px solid var(--border-strong)',
-                  color: 'var(--text-primary)',
-                }}
-              />
-            </div>
-
-            <div>
-              <label
-                htmlFor="login-password"
-                className="block text-xs font-semibold mb-1.5"
-                style={{ color: 'var(--text-secondary)' }}
-              >
-                密码
-              </label>
-              <input
-                id="login-password"
-                type="password"
-                autoComplete="current-password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="请输入登录密码"
-                className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
-                style={{
-                  background: 'var(--glass-input)',
-                  border: '1px solid var(--border-strong)',
-                  color: 'var(--text-primary)',
-                }}
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="btn-crystal w-full py-3 rounded-2xl text-sm font-semibold cursor-pointer"
-            >
-              {loading ? '正在验证...' : '登录'}
-            </button>
-
-            <div className="text-center pt-2">
-              <span
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px]"
-                style={{
-                  background: 'var(--glass-subtle)',
-                  border: '1px solid var(--border-soft)',
-                  color: 'var(--text-muted)',
-                }}
-              >
-                🔒 仅限受邀成员使用，如需账号请联系管理员
-              </span>
-            </div>
-          </form>
-        ) : (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submit2fa();
-            }}
-            className="space-y-5 animate-crystal"
-          >
-            <div
-              className="p-3.5 rounded-2xl text-xs leading-relaxed"
+        <div className="min-w-0">
+          <div className="flex items-center gap-2">
+            <span className="text-sm font-semibold truncate">macOS 桌面客户端</span>
+            <span
+              className="font-mono-num text-[11px] px-1.5 py-0.5 rounded-md"
               style={{
-                background: 'var(--callout-bg)',
-                border: '1px solid var(--callout-border)',
-                color: 'var(--text-secondary)',
+                background: 'var(--glass-subtle)',
+                color: 'var(--text-muted)',
               }}
             >
-              {useRecovery ? (
-                <>
-                  请输入开启 2FA 时保存的 <strong style={{ color: 'var(--text-primary)' }}>8 位一次性备用恢复码</strong>（使用后立即作废）。
-                </>
+              v{appVersion}
+            </span>
+          </div>
+          <p className="text-xs mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
+            {desktopClient?.available
+              ? `轻量原生窗口直连本私有实例${desktopSizeLabel ? ` · ${desktopSizeLabel}` : ''}`
+              : '暂未放置安装包，如需桌面端请联系管理员'}
+          </p>
+        </div>
+      </div>
+
+      {desktopClient?.available && desktopClient.downloadUrl ? (
+        <a
+          href={desktopClient.downloadUrl}
+          download={desktopClient.fileName}
+          className="shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[36px] rounded-xl text-xs font-semibold transition-all hover:opacity-90"
+          style={{
+            background: 'var(--glass-elevated)',
+            border: '1px solid var(--border-strong)',
+            color: 'var(--text-primary)',
+            boxShadow: 'var(--shadow-pill)',
+          }}
+        >
+          <Download className="w-3.5 h-3.5" style={{ color: 'var(--brand)' }} />
+          <span>下载</span>
+        </a>
+      ) : (
+        <span
+          className="shrink-0 px-2.5 py-1.5 rounded-xl text-[11px] font-medium"
+          style={{
+            background: 'var(--glass-subtle)',
+            color: 'var(--text-muted)',
+            border: '1px solid var(--border-soft)',
+          }}
+        >
+          仅内部提供
+        </span>
+      )}
+    </div>
+  );
+
+  return (
+    <main className="relative z-10 flex-1 flex flex-col min-h-[100dvh] overflow-y-auto">
+      {/* 顶部极简状态栏 */}
+      <header className="w-full max-w-[960px] mx-auto px-5 sm:px-8 pt-5 sm:pt-7 flex items-center justify-between">
+        <div className="flex items-center gap-2.5">
+          <BrandLogo size="sm" />
+          <span className="text-sm font-bold tracking-tight">AirNote</span>
+          <span
+            className="font-mono-num text-[11px] px-2 py-0.5 rounded-full"
+            style={{
+              background: 'var(--glass-subtle)',
+              border: '1px solid var(--border-soft)',
+              color: 'var(--text-muted)',
+            }}
+          >
+            v{appVersion}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={(e) => onSetTheme(theme === 'dark' ? 'light' : 'dark', e)}
+          aria-label={theme === 'dark' ? '切换为冰晶晨露主题' : '切换为星钻夜幕主题'}
+          title={theme === 'dark' ? '切换为冰晶晨露（浅色）' : '切换为星钻夜幕（深色）'}
+          className="w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition-colors"
+          style={{
+            background: 'var(--glass-panel)',
+            border: '1px solid var(--border-soft)',
+            color: 'var(--text-secondary)',
+          }}
+        >
+          {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+        </button>
+      </header>
+
+      {/* 主体居中私有门户 */}
+      <div className="flex-1 flex items-center justify-center px-4 sm:px-8 py-8 sm:py-10">
+        <div className="w-full max-w-[920px] grid grid-cols-1 lg:grid-cols-[1.08fr_420px] gap-8 lg:gap-12 items-center">
+          {/* 左侧：桌面端极简私有空间欢迎区 + 内部客户端下载 */}
+          <section className="hidden lg:flex flex-col gap-6 pr-2">
+            <div className="inline-flex items-center gap-2 self-start px-3 py-1.5 rounded-full text-xs font-medium"
+              style={{
+                background: 'var(--brand-soft)',
+                border: '1px solid var(--border-strong)',
+                color: 'var(--brand)',
+              }}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>私有云端笔记空间</span>
+            </div>
+
+            <div>
+              <h1 className="text-4xl font-extrabold tracking-tight leading-[1.18]">
+                轻盈如风，私密如初
+              </h1>
+              <p
+                className="text-[15px] mt-4 leading-relaxed max-w-[400px]"
+                style={{ color: 'var(--text-secondary)' }}
+              >
+                受邀成员专属的多端云端记事本。笔记本、彩晶分区与页面层级清晰有序，数据严格隔离存储于本私有实例。
+              </p>
+            </div>
+
+            <div className="flex flex-wrap gap-2.5">
+              {[
+                { icon: Lock, label: '封闭邀请制' },
+                { icon: ShieldCheck, label: '自选 2FA 保护' },
+              ].map(({ icon: Icon, label }) => (
+                <span
+                  key={label}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium"
+                  style={{
+                    background: 'var(--glass-panel)',
+                    border: '1px solid var(--border-soft)',
+                    color: 'var(--text-secondary)',
+                  }}
+                >
+                  <Icon className="w-3.5 h-3.5" style={{ color: 'var(--brand)' }} />
+                  {label}
+                </span>
+              ))}
+            </div>
+
+            <div className="pt-2">{clientDownloadCard}</div>
+          </section>
+
+          {/* 右侧（移动端主视图）：琉璃登录卡片 */}
+          <div className="w-full max-w-[420px] mx-auto lg:mx-0 flex flex-col gap-4">
+            <div className="crystal-card specular-track w-full rounded-[32px] p-7 sm:p-8 animate-crystal">
+              <div className="flex flex-col items-center text-center mb-7">
+                <div className="mb-4">
+                  <BrandLogo size="lg" />
+                </div>
+                <h2 className="text-2xl font-extrabold tracking-tight">
+                  {step === 'password' ? '登录 AirNote' : '两步安全验证'}
+                </h2>
+                <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
+                  {step === 'password' ? '请使用受邀成员账号进入你的私密工作台' : '验证通过后将建立加密会话'}
+                </p>
+              </div>
+
+              {error && (
+                <div
+                  className="mb-4 px-3.5 py-2.5 rounded-2xl text-xs font-medium leading-relaxed animate-crystal"
+                  style={{
+                    background: 'rgba(244, 63, 94, 0.12)',
+                    border: '1px solid rgba(244, 63, 94, 0.30)',
+                    color: '#f43f5e',
+                  }}
+                >
+                  {error}
+                </div>
+              )}
+
+              {step === 'password' ? (
+                <form onSubmit={handlePasswordSubmit} className="space-y-4">
+                  <div>
+                    <label
+                      htmlFor="login-username"
+                      className="block text-xs font-semibold mb-1.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      账号 / 邮箱
+                    </label>
+                    <input
+                      id="login-username"
+                      type="text"
+                      autoComplete="username"
+                      required
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="请输入受邀登录账号"
+                      className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
+                      style={{
+                        background: 'var(--glass-input)',
+                        border: '1px solid var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="login-password"
+                      className="block text-xs font-semibold mb-1.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      密码
+                    </label>
+                    <input
+                      id="login-password"
+                      type="password"
+                      autoComplete="current-password"
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="请输入登录密码"
+                      className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
+                      style={{
+                        background: 'var(--glass-input)',
+                        border: '1px solid var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="btn-crystal w-full py-3 rounded-2xl text-sm font-semibold cursor-pointer"
+                  >
+                    {loading ? '正在验证...' : '登录'}
+                  </button>
+
+                  <div className="text-center pt-2">
+                    <span
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px]"
+                      style={{
+                        background: 'var(--glass-subtle)',
+                        border: '1px solid var(--border-soft)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <Lock className="w-3 h-3" />
+                      仅限受邀成员使用，如需账号请联系管理员
+                    </span>
+                  </div>
+                </form>
               ) : (
-                <>
-                  该账号已开启 2FA，请输入{' '}
-                  <strong style={{ color: 'var(--text-primary)' }}>
-                    Google / Microsoft Authenticator
-                  </strong>{' '}
-                  中的 6 位动态验证码。
-                </>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void submit2fa();
+                  }}
+                  className="space-y-5 animate-crystal"
+                >
+                  <div
+                    className="p-3.5 rounded-2xl text-xs leading-relaxed"
+                    style={{
+                      background: 'var(--callout-bg)',
+                      border: '1px solid var(--callout-border)',
+                      color: 'var(--text-secondary)',
+                    }}
+                  >
+                    {useRecovery ? (
+                      <>
+                        请输入开启 2FA 时保存的{' '}
+                        <strong style={{ color: 'var(--text-primary)' }}>8 位一次性备用恢复码</strong>
+                        （使用后立即作废）。
+                      </>
+                    ) : (
+                      <>
+                        该账号已开启 2FA，请输入{' '}
+                        <strong style={{ color: 'var(--text-primary)' }}>
+                          Google / Microsoft Authenticator
+                        </strong>{' '}
+                        中的 6 位动态验证码。
+                      </>
+                    )}
+                  </div>
+
+                  {useRecovery ? (
+                    <input
+                      type="text"
+                      autoFocus
+                      value={recoveryCode}
+                      onChange={(e) => setRecoveryCode(e.target.value)}
+                      placeholder="例如：ABCD-EFGH"
+                      className="font-mono-num w-full px-4 py-3 rounded-2xl text-center text-[16px] sm:text-lg font-bold tracking-[0.2em] uppercase outline-none"
+                      style={{
+                        background: 'var(--glass-input)',
+                        border: '1.5px solid var(--brand)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  ) : (
+                    <div className="grid grid-cols-6 gap-2">
+                      {digits.map((digit, idx) => (
+                        <input
+                          key={idx}
+                          ref={(el) => {
+                            digitRefs.current[idx] = el;
+                          }}
+                          type="text"
+                          inputMode="numeric"
+                          autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+                          maxLength={6}
+                          value={digit}
+                          onChange={(e) => handleDigitChange(idx, e.target.value)}
+                          onKeyDown={(e) => handleDigitKeyDown(idx, e)}
+                          onPaste={handleDigitPaste}
+                          aria-label={`验证码第 ${idx + 1} 位`}
+                          className="font-mono-num h-12 rounded-2xl text-center text-[18px] font-bold outline-none transition-all"
+                          style={{
+                            background: 'var(--glass-input)',
+                            border: digit ? '1.5px solid var(--brand)' : '1px solid var(--border-strong)',
+                            color: 'var(--text-primary)',
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStep('password');
+                        setError(null);
+                      }}
+                      className="px-4 py-2.5 rounded-2xl text-xs font-semibold cursor-pointer"
+                      style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
+                    >
+                      返回
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="btn-crystal flex-1 py-2.5 rounded-2xl text-sm font-semibold cursor-pointer"
+                    >
+                      {loading ? '正在校验...' : '验证并进入'}
+                    </button>
+                  </div>
+
+                  <div className="text-center">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseRecovery((prev) => !prev);
+                        setError(null);
+                      }}
+                      className="text-xs font-semibold cursor-pointer hover:underline"
+                      style={{ color: 'var(--brand)' }}
+                    >
+                      {useRecovery ? '改用 6 位动态验证码' : '无法访问密码器？使用 8 位备用恢复码'}
+                    </button>
+                  </div>
+                </form>
               )}
             </div>
 
-            {useRecovery ? (
-              <input
-                type="text"
-                autoFocus
-                value={recoveryCode}
-                onChange={(e) => setRecoveryCode(e.target.value)}
-                placeholder="例如：ABCD-EFGH"
-                className="font-mono-num w-full px-4 py-3 rounded-2xl text-center text-[16px] sm:text-lg font-bold tracking-[0.2em] uppercase outline-none"
-                style={{
-                  background: 'var(--glass-input)',
-                  border: '1.5px solid var(--brand)',
-                  color: 'var(--text-primary)',
-                }}
-              />
-            ) : (
-              <div className="grid grid-cols-6 gap-2">
-                {digits.map((digit, idx) => (
-                  <input
-                    key={idx}
-                    ref={(el) => {
-                      digitRefs.current[idx] = el;
-                    }}
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete={idx === 0 ? 'one-time-code' : 'off'}
-                    maxLength={6}
-                    value={digit}
-                    onChange={(e) => handleDigitChange(idx, e.target.value)}
-                    onKeyDown={(e) => handleDigitKeyDown(idx, e)}
-                    onPaste={handleDigitPaste}
-                    aria-label={`验证码第 ${idx + 1} 位`}
-                    className="font-mono-num h-12 rounded-2xl text-center text-[18px] font-bold outline-none transition-all"
-                    style={{
-                      background: 'var(--glass-input)',
-                      border: digit ? '1.5px solid var(--brand)' : '1px solid var(--border-strong)',
-                      color: 'var(--text-primary)',
-                    }}
-                  />
-                ))}
-              </div>
-            )}
-
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setStep('password');
-                  setError(null);
-                }}
-                className="px-4 py-2.5 rounded-2xl text-xs font-semibold cursor-pointer"
-                style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
-              >
-                返回
-              </button>
-              <button
-                type="submit"
-                disabled={loading}
-                className="btn-crystal flex-1 py-2.5 rounded-2xl text-sm font-semibold cursor-pointer"
-              >
-                {loading ? '正在校验...' : '验证并进入'}
-              </button>
-            </div>
-
-            <div className="text-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setUseRecovery((prev) => !prev);
-                  setError(null);
-                }}
-                className="text-xs font-semibold cursor-pointer hover:underline"
-                style={{ color: 'var(--brand)' }}
-              >
-                {useRecovery ? '改用 6 位动态验证码' : '无法访问密码器？使用 8 位备用恢复码'}
-              </button>
-            </div>
-          </form>
-        )}
+            {/* 移动端 / 窄屏：登录卡片下方轻巧呈现客户端下载条 */}
+            <div className="lg:hidden">{clientDownloadCard}</div>
+          </div>
+        </div>
       </div>
     </main>
   );

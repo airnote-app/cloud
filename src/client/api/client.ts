@@ -11,6 +11,7 @@ import type {
   PageDetail,
   PageSummary,
   PaginatedAuditLogsResponse,
+  PortalInfoResponse,
   SearchResultItem,
   SectionItem,
   TotpConfirmResponse,
@@ -57,6 +58,12 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   return data as T;
 }
+
+export const portalApi = {
+  info(): Promise<PortalInfoResponse> {
+    return request('/api/portal');
+  },
+};
 
 export const authApi = {
   me(): Promise<{ user: AuthUser }> {

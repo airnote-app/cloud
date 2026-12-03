@@ -196,3 +196,13 @@ export interface SearchResultItem {
   isPinned: boolean;
   updatedAt: number;
 }
+
+export interface PortalInfoResponse {
+  desktopClient: {
+    available: boolean;
+    platform: 'macOS';
+    fileName: string;
+    downloadUrl: string | null;
+    sizeBytes: number | null;
+  };
+}

@@ -13,6 +13,8 @@ export interface AppConfig {
   sessionTtlDays: number;
   cookieSecure: 'auto' | boolean;
   trustProxy: boolean;
+  desktopDownloadUrl: string | null;
+  desktopReleasePath: string;
 }
 
 function loadDotEnvIfPresent(): void {
@@ -90,6 +92,10 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
 
   const trustProxy = overrides.trustProxy ?? process.env.TRUST_PROXY === 'true';
   const masterKey = overrides.masterKey ?? resolveMasterKey(dbPath, isProduction);
+  const rawDesktopUrl = overrides.desktopDownloadUrl ?? process.env.DESKTOP_DOWNLOAD_URL?.trim();
+  const desktopDownloadUrl = rawDesktopUrl ? rawDesktopUrl : null;
+  const desktopReleasePath =
+    overrides.desktopReleasePath ?? process.env.DESKTOP_RELEASE_PATH ?? './data/releases/AirNote.dmg';
 
   return {
     port,
@@ -102,5 +108,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     sessionTtlDays,
     cookieSecure,
     trustProxy,
+    desktopDownloadUrl,
+    desktopReleasePath,
   };
 }
