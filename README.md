@@ -101,8 +101,6 @@ server {
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
-若部署至群晖 NAS，可使用 [deploy/sync_to_nas.sh](./deploy/sync_to_nas.sh) 一键打包源码、保留远端 `data/` 并执行远程构建与健康检查。
-
 ### 6. 桌面端打包（Pake / macOS）
 
 可使用 [deploy/build-desktop-pake.sh](./deploy/build-desktop-pake.sh) 基于 [Pake](https://github.com/tw93/pake)（Tauri 2）将部署好的 AirNote 封装为轻量 macOS 桌面应用（`.dmg`）：
@@ -110,14 +108,11 @@ docker compose -f deploy/docker-compose.yml up -d --build
 - **前置依赖**：Node.js `>= 22.12`、Xcode Command Line Tools、Rust/Cargo（`>= 1.85.0`）以及全局 `pake-cli`（`npm install -g pake-cli`）。
 
 ```bash
-# 使用默认公网地址打包（输出至 dist/desktop/AirNote.dmg）
-./deploy/build-desktop-pake.sh
-
-# 覆盖目标服务端地址（例如局域网或本地调试地址）
-AIRNOTE_URL="http://192.168.1.5:8843" ./deploy/build-desktop-pake.sh
+# 指定你的 AirNote 实例地址打包（输出至 dist/desktop/AirNote.dmg）
+AIRNOTE_URL="https://note.example.com" ./deploy/build-desktop-pake.sh
 ```
 
-脚本会自动将 `public/icon-512.png` 转换为 macOS `.icns` 图标，生成 `dist/desktop/AirNote.dmg`（`dist/` 已列入 `.gitignore`）。
+脚本会自动将 `public/icon-512.png` 转换为 macOS `.icns` 图标，生成 `dist/desktop/AirNote.dmg`（`dist/` 已列入 `.gitignore`）。如需在登录门户提供内部下载，可将生成的 `AirNote.dmg` 放到服务端 `./data/releases/AirNote.dmg`，或在 `.env` 中配置 `DESKTOP_DOWNLOAD_URL`。
 
 ---
 

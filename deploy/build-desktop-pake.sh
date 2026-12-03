@@ -7,7 +7,12 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 OUT_DIR="${PROJECT_DIR}/dist/desktop"
 
-AIRNOTE_URL="${AIRNOTE_URL:-https://home.yangyuanping.com:18444}"
+AIRNOTE_URL="${AIRNOTE_URL:-}"
+if [[ -z "${AIRNOTE_URL}" ]]; then
+  echo "✖ 请通过 AIRNOTE_URL 指定目标 AirNote 实例地址，例如：" >&2
+  echo "  AIRNOTE_URL=\"https://note.example.com\" ./deploy/build-desktop-pake.sh" >&2
+  exit 1
+fi
 APP_NAME="${APP_NAME:-AirNote}"
 APP_IDENTIFIER="${APP_IDENTIFIER:-com.airnote.desktop}"
 PKG_VERSION="$(node -p "require('${PROJECT_DIR}/package.json').version")"
