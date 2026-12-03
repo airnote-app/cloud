@@ -72,6 +72,10 @@ fi
 if [[ "${SKIP_PAKE}" == false ]]; then
   echo "=== 4. 打包 Pake 桌面客户端 v${NEW_VERSION} ==="
   bash "${SCRIPT_DIR}/build-desktop-pake.sh"
+  if [[ "${SKIP_DEPLOY}" == false ]]; then
+    echo "=== 5. 上传桌面客户端 v${NEW_VERSION} 至 NAS ==="
+    bash "${SCRIPT_DIR}/upload_desktop_to_nas.sh"
+  fi
 else
   echo "=== 4. 已跳过 Pake 桌面端打包 (--skip-pake) ==="
 fi
@@ -83,5 +87,8 @@ if [[ "${SKIP_DEPLOY}" == false ]]; then
 fi
 if [[ "${SKIP_PAKE}" == false ]]; then
   echo "  - 桌面安装包: ${PROJECT_DIR}/dist/desktop/AirNote.dmg"
+  if [[ "${SKIP_DEPLOY}" == false ]]; then
+    echo "  - 线上客户端下载: https://home.yangyuanping.com:18444/api/portal/desktop-client"
+  fi
 fi
 echo "  - 提示: 如需同步仓库记录，可执行 git add package.json package-lock.json && git commit -m \"chore(release): v${NEW_VERSION}\" && git push"
