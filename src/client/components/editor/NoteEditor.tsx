@@ -266,71 +266,6 @@ export function NoteEditor({
           variant === 'mobile' ? 'text-[16px] min-h-[260px]' : 'text-[15px] min-h-[340px]'
         }`,
       },
-      handleDOMEvents: {
-        click: (view, event) => {
-          const target = event.target as HTMLElement | null;
-          const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
-          if (!anchor || !view.dom.contains(anchor)) {
-            if (linkPopoverRefState.current.open) {
-              closeLinkPopover();
-            }
-            return false;
-          }
-
-          // Block browser default navigation & Pake/webview document-level link interceptors
-          event.preventDefault();
-          event.stopPropagation();
-
-          const href = anchor.getAttribute('href') || anchor.href;
-          if (!href) return true;
-
-          // Desktop shortcut: Cmd/Ctrl + Click opens link directly (single window)
-          if (event.metaKey || event.ctrlKey) {
-            closeLinkPopover();
-            openExternalLink(href);
-            return true;
-          }
-
-          // If the user dragged to select text inside the link, do not pop up the card
-          const domSelection = window.getSelection();
-          if (
-            (view.editable && !view.state.selection.empty) ||
-            (domSelection && !domSelection.isCollapsed)
-          ) {
-            closeLinkPopover();
-            return true;
-          }
-
-          if (!containerRef.current) return true;
-          const box = containerRef.current.getBoundingClientRect();
-          const anchorRect = anchor.getBoundingClientRect();
-          let coordsBottom = anchorRect.bottom;
-          let coordsLeft = anchorRect.left;
-          if (view.editable) {
-            try {
-              const coords = view.coordsAtPos(view.state.selection.from);
-              coordsBottom = coords.bottom;
-              coordsLeft = coords.left;
-            } catch {
-              // fallback to anchorRect
-            }
-          }
-
-          const popoverMaxWidth = Math.min(320, Math.max(240, box.width - 16));
-          setLinkPopover({
-            open: true,
-            href,
-            top: Math.max(8, coordsBottom - box.top + 8),
-            left: Math.min(
-              Math.max(0, coordsLeft - box.left),
-              Math.max(0, box.width - popoverMaxWidth),
-            ),
-            editing: false,
-            draftHref: href,
-          });
-          return true;
-        },
-      },
       handleKeyDown: () => {
         // Any typing/navigation inside editor immediately hides the link popover
         if (linkPopoverRefState.current.open && !linkPopoverRefState.current.editing) {
@@ -444,6 +379,73 @@ export function NoteEditor({
     setSlashState((s) => (s.open ? { ...s, open: false } : s));
     closeLinkPopover();
   }, [editor, pageId, contentJson, contentText, closeLinkPopover]);
+
+  // Intercept clicks on links inside the editor on window capture phase so we run
+  // strictly BEFORE document-level capture interceptors (e.g. Pake desktop WebView).
+  useEffect(() => {
+    if (!editor) return;
+    const onWindowClickCapture = (event: globalThis.MouseEvent) => {
+      if (event.button !== 0) return;
+      const target = event.target as HTMLElement | null;
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!anchor || !editor.view.dom.contains(anchor)) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+
+      const href = anchor.getAttribute('href') || anchor.href;
+      if (!href) return;
+
+      // Desktop shortcut: Cmd/Ctrl + Click opens link directly (single window)
+      if (event.metaKey || event.ctrlKey) {
+        closeLinkPopover();
+        openExternalLink(href);
+        return;
+      }
+
+      // If the user dragged to select text inside the link, do not pop up the card
+      const domSelection = window.getSelection();
+      if (
+        (editor.isEditable && !editor.state.selection.empty) ||
+        (domSelection && !domSelection.isCollapsed)
+      ) {
+        closeLinkPopover();
+        return;
+      }
+
+      if (!containerRef.current) return;
+      const box = containerRef.current.getBoundingClientRect();
+      const anchorRect = anchor.getBoundingClientRect();
+      let coordsBottom = anchorRect.bottom;
+      let coordsLeft = anchorRect.left;
+      if (editor.isEditable) {
+        try {
+          const coords = editor.view.coordsAtPos(editor.state.selection.from);
+          coordsBottom = coords.bottom;
+          coordsLeft = coords.left;
+        } catch {
+          // fallback to anchorRect
+        }
+      }
+
+      const popoverMaxWidth = Math.min(320, Math.max(240, box.width - 16));
+      setLinkPopover({
+        open: true,
+        href,
+        top: Math.max(8, coordsBottom - box.top + 8),
+        left: Math.min(
+          Math.max(0, coordsLeft - box.left),
+          Math.max(0, box.width - popoverMaxWidth),
+        ),
+        editing: false,
+        draftHref: href,
+      });
+    };
+
+    window.addEventListener('click', onWindowClickCapture, true);
+    return () => window.removeEventListener('click', onWindowClickCapture, true);
+  }, [editor, closeLinkPopover, openExternalLink]);
 
   // Dismiss link popover when clicking outside or pressing Escape
   useEffect(() => {
