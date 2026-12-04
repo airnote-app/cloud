@@ -13,8 +13,8 @@ if [[ -z "${AIRNOTE_URL}" ]]; then
   echo "  AIRNOTE_URL=\"https://note.example.com\" ./deploy/build-desktop-pake.sh" >&2
   exit 1
 fi
-APP_NAME="${APP_NAME:-AirNote}"
-APP_IDENTIFIER="${APP_IDENTIFIER:-com.airnote.desktop}"
+APP_NAME="${APP_NAME:-AirNote Cloud}"
+APP_IDENTIFIER="${APP_IDENTIFIER:-com.airnote.cloud.desktop}"
 PKG_VERSION="$(node -p "require('${PROJECT_DIR}/package.json').version")"
 APP_VERSION="${APP_VERSION:-${PKG_VERSION}}"
 
