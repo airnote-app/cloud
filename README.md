@@ -1,6 +1,11 @@
-# AirNote
+# AirNote Cloud
 
-> 轻盈、私密、现代的个人与受邀小团队网页版网络记事本（类 OneNote 三级结构 + 液态琉璃双主题 + 自选 2FA + 严格用户数据隔离）。
+> 轻盈、私密、现代的个人与受邀小团队私有化云端记事本（类 OneNote 三级结构 + 液态琉璃双主题 + 自选 2FA + 严格用户数据隔离）。
+
+- **官方网站**：[https://ainote.uk](https://ainote.uk)
+- **AirNote 产品家族**：
+  - **AirNote Cloud（本仓库 · 私有云端版）**：[airnote-app/cloud](https://github.com/airnote-app/cloud) — 自托管 Web + Pake 桌面端（`AirNote Cloud.app` / `com.airnote.cloud.desktop`）
+  - **AirNote Personal（单机个人离线版）**：[airnote-app/personal](https://github.com/airnote-app/personal) — 纯离线本地 SQLite + Touch ID 应用锁，可与 Cloud 版同机共存
 
 ![AirNote 桌面端界面预览（冰晶晨露主题）](./docs/assets/preview-desktop.png)
 
@@ -103,16 +108,16 @@ docker compose -f deploy/docker-compose.yml up -d --build
 
 ### 6. 桌面端打包（Pake / macOS）
 
-可使用 [deploy/build-desktop-pake.sh](./deploy/build-desktop-pake.sh) 基于 [Pake](https://github.com/tw93/pake)（Tauri 2）将部署好的 AirNote 封装为轻量 macOS 桌面应用（`.dmg`）：
+可使用 [deploy/build-desktop-pake.sh](./deploy/build-desktop-pake.sh) 基于 [Pake](https://github.com/tw93/pake)（Tauri 2）将部署好的 AirNote 实例封装为轻量 macOS 桌面应用（`AirNote Cloud.app`，Bundle ID `com.airnote.cloud.desktop`，可与单机版 `AirNote Personal.app` 同机共存不覆盖）：
 
 - **前置依赖**：Node.js `>= 22.12`、Xcode Command Line Tools、Rust/Cargo（`>= 1.85.0`）以及全局 `pake-cli`（`npm install -g pake-cli`）。
 
 ```bash
-# 指定你的 AirNote 实例地址打包（输出至 dist/desktop/AirNote.dmg）
+# 指定你的 AirNote 实例地址打包（输出至 dist/desktop/）
 AIRNOTE_URL="https://note.example.com" ./deploy/build-desktop-pake.sh
 ```
 
-脚本会自动将 `public/icon-512.png` 转换为 macOS `.icns` 图标，生成 `dist/desktop/AirNote.dmg`（`dist/` 已列入 `.gitignore`）。如需在登录门户提供内部下载，可将生成的 `AirNote.dmg` 放到服务端 `./data/releases/AirNote.dmg`，或在 `.env` 中配置 `DESKTOP_DOWNLOAD_URL`。
+脚本会自动将 `public/icon-512.png` 转换为 macOS `.icns` 图标并生成 `.dmg` 安装包（`dist/` 已列入 `.gitignore`）。如需在登录门户提供内部下载，可将生成的 `.dmg` 放到服务端 `./data/releases/AirNote.dmg`（或通过 `.env` 的 `DESKTOP_RELEASE_PATH` / `DESKTOP_DOWNLOAD_URL` 指定）。
 
 ---
 
