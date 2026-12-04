@@ -554,6 +554,41 @@
   background: rgba(250, 204, 21, 0.25);
 }
 
+/* Links */
+.airnote-tiptap a {
+  color: var(--brand);
+  text-decoration: underline;
+  text-decoration-color: rgba(99, 102, 241, 0.42);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1.5px;
+  border-radius: 4px;
+  padding: 0 2px;
+  margin: 0 -2px;
+  cursor: pointer;
+  transition: background 0.16s ease, text-decoration-color 0.16s ease, color 0.16s ease;
+}
+
+.theme-dark .airnote-tiptap a {
+  text-decoration-color: rgba(129, 140, 248, 0.48);
+}
+
+.airnote-tiptap a:hover {
+  background: var(--brand-soft);
+  text-decoration-color: var(--brand);
+}
+
+.airnote-tiptap a::after {
+  content: "↗";
+  display: inline-block;
+  font-size: 0.72em;
+  line-height: 1;
+  margin-left: 2px;
+  opacity: 0.72;
+  vertical-align: 0.12em;
+  text-decoration: none;
+  pointer-events: none;
+}
+
 .airnote-tiptap ul:not([data-type="taskList"]) {
   list-style: disc;
   padding-left: 1.4rem;

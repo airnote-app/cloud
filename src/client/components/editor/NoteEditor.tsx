@@ -20,6 +20,7 @@ import { TaskList } from '@tiptap/extension-task-list';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
 import { common, createLowlight } from 'lowlight';
+import { Check, Copy, ExternalLink, Pencil, Redo2, Undo2, Unlink, X } from 'lucide-react';
 import type { AttachmentItem } from '@shared/types';
 import { ApiError, attachmentsApi } from '@client/api/client';
 import { Callout } from '@client/components/editor/extensions/callout';
@@ -33,8 +34,10 @@ interface NoteEditorProps {
   contentText: string;
   variant: 'desktop' | 'mobile';
   softGlow: boolean;
+  editable?: boolean;
   onChange: (payload: { contentJson: string; contentText: string }) => void;
   onBlurSave?: () => void;
+  onDoneEditing?: () => void;
   onToast: (message: string) => void;
 }
 
@@ -77,18 +80,50 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function isSafeOpenableUrl(rawHref: string): boolean {
+  try {
+    const parsed = new URL(rawHref, window.location.origin);
+    return ['http:', 'https:', 'mailto:', 'tel:'].includes(parsed.protocol);
+  } catch {
+    return false;
+  }
+}
+
+function normalizeLinkUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    return isSafeOpenableUrl(trimmed) ? trimmed : null;
+  }
+  const withProtocol = `https://${trimmed}`;
+  return isSafeOpenableUrl(withProtocol) ? withProtocol : null;
+}
+
+function formatLinkDisplay(href: string): string {
+  try {
+    const url = new URL(href);
+    const hostPath = `${url.host}${url.pathname === '/' ? '' : url.pathname}${url.search}`;
+    return hostPath || href;
+  } catch {
+    return href;
+  }
+}
+
 export function NoteEditor({
   pageId,
   contentJson,
   contentText,
   variant,
   softGlow,
+  editable = true,
   onChange,
   onBlurSave,
+  onDoneEditing,
   onToast,
 }: NoteEditorProps) {
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [uploading, setUploading] = useState(false);
+  const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
 
   // Slash command state
   const [slashState, setSlashState] = useState<{
@@ -109,13 +144,48 @@ export function NoteEditor({
     left: 0,
   });
 
+  // Link popover state (non-blocking floating card on plain click)
+  const [linkPopover, setLinkPopover] = useState<{
+    open: boolean;
+    href: string;
+    top: number;
+    left: number;
+    editing: boolean;
+    draftHref: string;
+  }>({
+    open: false,
+    href: '',
+    top: 0,
+    left: 0,
+    editing: false,
+    draftHref: '',
+  });
+
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const linkPopoverRef = useRef<HTMLDivElement | null>(null);
+  const linkInputRef = useRef<HTMLInputElement | null>(null);
+  const linkPopoverRefState = useRef(linkPopover);
+  linkPopoverRefState.current = linkPopover;
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadedPageIdRef = useRef<string | null>(null);
   const suppressOnUpdateRef = useRef(false);
   const pageIdRef = useRef(pageId);
   pageIdRef.current = pageId;
+  const onToastRef = useRef(onToast);
+  onToastRef.current = onToast;
+
+  const closeLinkPopover = useCallback(() => {
+    setLinkPopover((prev) => (prev.open ? { ...prev, open: false, editing: false } : prev));
+  }, []);
+
+  const openExternalLink = useCallback((rawHref: string) => {
+    if (!isSafeOpenableUrl(rawHref)) {
+      onToastRef.current('不支持打开该协议的链接');
+      return;
+    }
+    window.open(rawHref, '_blank', 'noopener,noreferrer');
+  }, []);
 
   const loadAttachments = useCallback(async (targetPageId: string) => {
     try {
@@ -160,10 +230,20 @@ export function NoteEditor({
   );
 
   const editor = useEditor({
+    editable,
     extensions: [
       StarterKit.configure({
         codeBlock: false,
         heading: { levels: [1, 2, 3] },
+        link: {
+          openOnClick: false,
+          autolink: true,
+          linkOnPaste: true,
+          HTMLAttributes: {
+            rel: 'noopener noreferrer nofollow',
+            target: '_blank',
+          },
+        },
       }),
       Placeholder.configure({
         placeholder: '随时记下此刻的想法...（输入 / 唤起快捷块菜单）',
@@ -185,6 +265,78 @@ export function NoteEditor({
         class: `airnote-tiptap focus:outline-none ${
           variant === 'mobile' ? 'text-[16px] min-h-[260px]' : 'text-[15px] min-h-[340px]'
         }`,
+      },
+      handleDOMEvents: {
+        click: (view, event) => {
+          const target = event.target as HTMLElement | null;
+          const anchor = target?.closest('a[href]') as HTMLAnchorElement | null;
+          if (!anchor || !view.dom.contains(anchor)) {
+            if (linkPopoverRefState.current.open) {
+              closeLinkPopover();
+            }
+            return false;
+          }
+
+          // Block browser default navigation & Pake/webview document-level link interceptors
+          event.preventDefault();
+          event.stopPropagation();
+
+          const href = anchor.getAttribute('href') || anchor.href;
+          if (!href) return true;
+
+          // Desktop shortcut: Cmd/Ctrl + Click opens link directly (single window)
+          if (event.metaKey || event.ctrlKey) {
+            closeLinkPopover();
+            openExternalLink(href);
+            return true;
+          }
+
+          // If the user dragged to select text inside the link, do not pop up the card
+          const domSelection = window.getSelection();
+          if (
+            (view.editable && !view.state.selection.empty) ||
+            (domSelection && !domSelection.isCollapsed)
+          ) {
+            closeLinkPopover();
+            return true;
+          }
+
+          if (!containerRef.current) return true;
+          const box = containerRef.current.getBoundingClientRect();
+          const anchorRect = anchor.getBoundingClientRect();
+          let coordsBottom = anchorRect.bottom;
+          let coordsLeft = anchorRect.left;
+          if (view.editable) {
+            try {
+              const coords = view.coordsAtPos(view.state.selection.from);
+              coordsBottom = coords.bottom;
+              coordsLeft = coords.left;
+            } catch {
+              // fallback to anchorRect
+            }
+          }
+
+          const popoverMaxWidth = Math.min(320, Math.max(240, box.width - 16));
+          setLinkPopover({
+            open: true,
+            href,
+            top: Math.max(8, coordsBottom - box.top + 8),
+            left: Math.min(
+              Math.max(0, coordsLeft - box.left),
+              Math.max(0, box.width - popoverMaxWidth),
+            ),
+            editing: false,
+            draftHref: href,
+          });
+          return true;
+        },
+      },
+      handleKeyDown: () => {
+        // Any typing/navigation inside editor immediately hides the link popover
+        if (linkPopoverRefState.current.open && !linkPopoverRefState.current.editing) {
+          closeLinkPopover();
+        }
+        return false;
       },
       handlePaste: (_view, event) => {
         const items = event.clipboardData?.items;
@@ -247,8 +399,37 @@ export function NoteEditor({
       } else {
         setSlashState((s) => (s.open ? { ...s, open: false } : s));
       }
+
+      if (linkPopoverRefState.current.open && !linkPopoverRefState.current.editing) {
+        closeLinkPopover();
+      }
+    },
+    onSelectionUpdate: ({ editor: ed }) => {
+      if (!linkPopoverRefState.current.open || linkPopoverRefState.current.editing) return;
+      if (!ed.state.selection.empty || !ed.isActive('link')) {
+        closeLinkPopover();
+      }
+    },
+    onTransaction: ({ editor: ed }) => {
+      const canUndo = ed.can().undo();
+      const canRedo = ed.can().redo();
+      setHistoryState((prev) =>
+        prev.canUndo === canUndo && prev.canRedo === canRedo ? prev : { canUndo, canRedo },
+      );
     },
   });
+
+  // Sync editable state dynamically (e.g. mobile read-only vs edit mode)
+  useEffect(() => {
+    if (!editor) return;
+    if (editor.isEditable !== editable) {
+      editor.setEditable(editable, false);
+    }
+    if (!editable) {
+      setSlashState((s) => (s.open ? { ...s, open: false } : s));
+      setLinkPopover((prev) => (prev.open && prev.editing ? { ...prev, editing: false } : prev));
+    }
+  }, [editor, editable]);
 
   // Sync editor content only when switching to a different page
   useEffect(() => {
@@ -261,7 +442,68 @@ export function NoteEditor({
     });
     suppressOnUpdateRef.current = false;
     setSlashState((s) => (s.open ? { ...s, open: false } : s));
-  }, [editor, pageId, contentJson, contentText]);
+    closeLinkPopover();
+  }, [editor, pageId, contentJson, contentText, closeLinkPopover]);
+
+  // Dismiss link popover when clicking outside or pressing Escape
+  useEffect(() => {
+    if (!linkPopover.open) return;
+    const onPointerDown = (e: globalThis.MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (linkPopoverRef.current?.contains(target)) return;
+      if (target instanceof HTMLElement && target.closest('.airnote-tiptap a[href]')) return;
+      closeLinkPopover();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeLinkPopover();
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [linkPopover.open, closeLinkPopover]);
+
+  useEffect(() => {
+    if (linkPopover.open && linkPopover.editing) {
+      linkInputRef.current?.focus();
+      linkInputRef.current?.select();
+    }
+  }, [linkPopover.open, linkPopover.editing]);
+
+  const handleCopyLink = useCallback(async () => {
+    if (!linkPopover.href) return;
+    try {
+      await navigator.clipboard.writeText(linkPopover.href);
+      onToast('✦ 已复制链接地址');
+    } catch {
+      onToast('复制失败，请手动复制');
+    }
+    closeLinkPopover();
+  }, [linkPopover.href, onToast, closeLinkPopover]);
+
+  const handleSaveLinkEdit = useCallback(() => {
+    if (!editor) return;
+    const normalized = normalizeLinkUrl(linkPopover.draftHref);
+    if (!normalized) {
+      onToast('请输入有效的 http(s) / mailto / tel 链接');
+      return;
+    }
+    editor.chain().focus().extendMarkRange('link').setLink({ href: normalized }).run();
+    onToast('✦ 链接地址已更新');
+    closeLinkPopover();
+  }, [editor, linkPopover.draftHref, onToast, closeLinkPopover]);
+
+  const handleUnlink = useCallback(() => {
+    if (!editor) return;
+    editor.chain().focus().extendMarkRange('link').unsetLink().run();
+    onToast('已取消链接');
+    closeLinkPopover();
+  }, [editor, onToast, closeLinkPopover]);
 
   // Sparkle burst when checking a task checkbox inside TipTap
   const handleCanvasClick = (e: MouseEvent<HTMLDivElement>) => {
@@ -485,6 +727,29 @@ export function NoteEditor({
           >
             <button
               type="button"
+              disabled={!historyState.canUndo}
+              onClick={() => editor.chain().focus().undo().run()}
+              className="p-1.5 rounded-lg cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-opacity"
+              style={{ color: 'var(--text-secondary)' }}
+              title="撤销 (⌘Z)"
+              aria-label="撤销"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={!historyState.canRedo}
+              onClick={() => editor.chain().focus().redo().run()}
+              className="p-1.5 rounded-lg cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed transition-opacity"
+              style={{ color: 'var(--text-secondary)' }}
+              title="重做 (⇧⌘Z)"
+              aria-label="重做"
+            >
+              <Redo2 className="w-3.5 h-3.5" />
+            </button>
+            <span className="w-px h-4 mx-1" style={{ background: 'var(--border-strong)' }} />
+            <button
+              type="button"
               onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
               className="px-2 py-1 rounded-lg text-xs font-bold cursor-pointer"
               style={toolBtnStyle(editor.isActive('heading', { level: 1 }))}
@@ -682,6 +947,142 @@ export function NoteEditor({
             </div>
           </div>
         )}
+
+        {/* Link Floating Popover */}
+        {linkPopover.open && (
+          <div
+            ref={linkPopoverRef}
+            className="absolute z-40 max-w-[min(320px,calc(100%-8px))] crystal-popover rounded-2xl p-1.5 animate-crystal"
+            style={{ top: linkPopover.top, left: linkPopover.left }}
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {linkPopover.editing ? (
+              <div className="flex items-center gap-1.5 px-1 py-0.5">
+                <input
+                  ref={linkInputRef}
+                  type="url"
+                  value={linkPopover.draftHref}
+                  onChange={(e) =>
+                    setLinkPopover((prev) => ({ ...prev, draftHref: e.target.value }))
+                  }
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleSaveLinkEdit();
+                    } else if (e.key === 'Escape') {
+                      e.preventDefault();
+                      setLinkPopover((prev) => ({
+                        ...prev,
+                        editing: false,
+                        draftHref: prev.href,
+                      }));
+                    }
+                  }}
+                  placeholder="https://example.com"
+                  className="w-48 sm:w-52 px-2.5 py-1 rounded-xl text-xs focus:outline-none"
+                  style={{
+                    background: 'var(--glass-input)',
+                    border: '1px solid var(--border-strong)',
+                    color: 'var(--text-primary)',
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveLinkEdit}
+                  className="p-1.5 rounded-xl cursor-pointer transition-colors"
+                  style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
+                  title="保存链接"
+                  aria-label="保存链接"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLinkPopover((prev) => ({
+                      ...prev,
+                      editing: false,
+                      draftHref: prev.href,
+                    }))
+                  }
+                  className="p-1.5 rounded-xl cursor-pointer transition-colors"
+                  style={{ color: 'var(--text-muted)' }}
+                  title="取消"
+                  aria-label="取消"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    const targetHref = linkPopover.href;
+                    closeLinkPopover();
+                    openExternalLink(targetHref);
+                  }}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors min-w-0"
+                  style={{
+                    background: 'var(--brand-soft)',
+                    color: 'var(--brand)',
+                  }}
+                  title={`打开链接：${linkPopover.href}（桌面端可 ⌘/Ctrl + 单击直达）`}
+                >
+                  <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate max-w-[140px] sm:max-w-[165px]">
+                    {formatLinkDisplay(linkPopover.href)}
+                  </span>
+                </button>
+                <span className="w-px h-4 shrink-0" style={{ background: 'var(--border-soft)' }} />
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => void handleCopyLink()}
+                  className="p-1.5 rounded-xl cursor-pointer transition-colors hover:opacity-80"
+                  style={{ color: 'var(--text-secondary)' }}
+                  title="复制链接"
+                  aria-label="复制链接"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                </button>
+                {editable && (
+                  <>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() =>
+                        setLinkPopover((prev) => ({
+                          ...prev,
+                          editing: true,
+                          draftHref: prev.href,
+                        }))
+                      }
+                      className="p-1.5 rounded-xl cursor-pointer transition-colors hover:opacity-80"
+                      style={{ color: 'var(--text-secondary)' }}
+                      title="编辑链接地址"
+                      aria-label="编辑链接地址"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={handleUnlink}
+                      className="p-1.5 rounded-xl cursor-pointer transition-colors text-rose-500/80 hover:text-rose-500"
+                      title="取消链接"
+                      aria-label="取消链接"
+                    >
+                      <Unlink className="w-3.5 h-3.5" />
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Page Isolated Attachments Strip */}
@@ -715,24 +1116,26 @@ export function NoteEditor({
                 <span className="font-mono-num text-[10px]" style={{ color: 'var(--text-muted)' }}>
                   {formatBytes(att.sizeBytes)}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => void handleDeleteAttachment(att)}
-                  aria-label="删除附件"
-                  className="text-rose-500/80 hover:text-rose-500 cursor-pointer pl-0.5"
-                >
-                  ✕
-                </button>
+                {editable && (
+                  <button
+                    type="button"
+                    onClick={() => void handleDeleteAttachment(att)}
+                    aria-label="删除附件"
+                    className="text-rose-500/80 hover:text-rose-500 cursor-pointer pl-0.5"
+                  >
+                    ✕
+                  </button>
+                )}
               </div>
             ))}
           </div>
         </div>
       )}
 
-      {/* Mobile Sticky Thumb Formatting Bar */}
-      {variant === 'mobile' && editor && (
+      {/* Mobile Sticky Thumb Formatting Bar (Edit Mode Only) */}
+      {variant === 'mobile' && editable && editor && (
         <div
-          className="fixed bottom-0 inset-x-0 z-30 px-2 py-2 flex items-center justify-around"
+          className="fixed bottom-0 inset-x-0 z-30 px-2 py-2 flex items-center gap-1"
           style={{
             background: 'var(--glass-elevated)',
             borderTop: '1px solid var(--border-soft)',
@@ -740,65 +1143,117 @@ export function NoteEditor({
             paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))',
           }}
         >
-          <button
-            type="button"
-            onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
-            className="px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer"
-            style={toolBtnStyle(editor.isActive('heading', { level: 2 }))}
+          {/* Fixed Undo / Redo Controls */}
+          <div
+            className="shrink-0 flex items-center gap-0.5 pr-1.5"
+            style={{ borderRight: '1px solid var(--border-soft)' }}
           >
-            H2
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              editor.chain().focus().toggleTaskList().run();
-              burstSparkles(e, softGlow);
-            }}
-            className="px-2.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-            style={toolBtnStyle(editor.isActive('taskList'))}
+            <button
+              type="button"
+              disabled={!historyState.canUndo}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().undo().run()}
+              className="p-2 rounded-xl cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed transition-opacity"
+              style={{
+                background: historyState.canUndo ? 'var(--brand-soft)' : 'transparent',
+                color: historyState.canUndo ? 'var(--brand)' : 'var(--text-muted)',
+              }}
+              aria-label="撤销"
+              title="撤销"
+            >
+              <Undo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={!historyState.canRedo}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().redo().run()}
+              className="p-2 rounded-xl cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed transition-opacity"
+              style={{
+                color: historyState.canRedo ? 'var(--text-secondary)' : 'var(--text-muted)',
+              }}
+              aria-label="重做"
+              title="重做"
+            >
+              <Redo2 className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Scrollable Formatting Strip */}
+          <div className="flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar px-1">
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+              className="shrink-0 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer"
+              style={toolBtnStyle(editor.isActive('heading', { level: 2 }))}
+            >
+              H2
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                editor.chain().focus().toggleTaskList().run();
+                burstSparkles(e, softGlow);
+              }}
+              className="shrink-0 px-2.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={toolBtnStyle(editor.isActive('taskList'))}
+            >
+              ☑ 待办
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                editor.chain().focus().toggleCallout().run();
+                burstSparkles(e, softGlow);
+              }}
+              className="shrink-0 px-2.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={toolBtnStyle(editor.isActive('callout'))}
+            >
+              💎 卡片
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => editor.chain().focus().toggleCodeBlock().run()}
+              className="shrink-0 px-2.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={toolBtnStyle(editor.isActive('codeBlock'))}
+            >
+              &lt;/&gt;
+            </button>
+            <button
+              type="button"
+              disabled={uploading}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => imageInputRef.current?.click()}
+              className="shrink-0 px-2.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ background: 'var(--glass-subtle)' }}
+              aria-label="上传图片"
+            >
+              🖼
+            </button>
+          </div>
+
+          {/* Fixed Done Button */}
+          <div
+            className="shrink-0 pl-1.5"
+            style={{ borderLeft: '1px solid var(--border-soft)' }}
           >
-            ☑ 待办
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              editor.chain().focus().toggleCallout().run();
-              burstSparkles(e, softGlow);
-            }}
-            className="px-2.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-            style={toolBtnStyle(editor.isActive('callout'))}
-          >
-            💎 卡片
-          </button>
-          <button
-            type="button"
-            onClick={() => editor.chain().focus().toggleCodeBlock().run()}
-            className="px-2.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-            style={toolBtnStyle(editor.isActive('codeBlock'))}
-          >
-            &lt;/&gt;
-          </button>
-          <button
-            type="button"
-            disabled={uploading}
-            onClick={() => imageInputRef.current?.click()}
-            className="px-2.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
-            style={{ background: 'var(--glass-subtle)' }}
-            aria-label="上传图片"
-          >
-            🖼
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              editor.commands.blur();
-              onBlurSave?.();
-            }}
-            className="px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer"
-            style={{ color: 'var(--brand)' }}
-          >
-            完成
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                editor.commands.blur();
+                onBlurSave?.();
+                onDoneEditing?.();
+              }}
+              className="px-3 py-2 rounded-xl text-xs font-bold cursor-pointer"
+              style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
+            >
+              完成
+            </button>
+          </div>
         </div>
       )}
     </div>

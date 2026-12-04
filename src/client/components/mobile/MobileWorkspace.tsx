@@ -1,4 +1,5 @@
 import { type MouseEvent, useEffect, useRef, useState } from 'react';
+import { Pencil } from 'lucide-react';
 import {
   GEM_COLORS,
   type AuthUser,
@@ -67,6 +68,8 @@ export function MobileWorkspace({
     item?: SectionItem;
   } | null>(null);
 
+  const [mobileEditing, setMobileEditing] = useState(false);
+  const autoEditPageIdRef = useRef<string | null>(null);
   const titleInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -86,6 +89,20 @@ export function MobileWorkspace({
     syncStatus,
   } = workspace;
 
+  // Default to read-only when opening any existing page on mobile; stay in edit mode for newly created pages
+  useEffect(() => {
+    if (screen !== 'editor') {
+      setMobileEditing(false);
+      return;
+    }
+    if (activePage?.id && autoEditPageIdRef.current === activePage.id) {
+      autoEditPageIdRef.current = null;
+      setMobileEditing(true);
+      return;
+    }
+    setMobileEditing(false);
+  }, [activePage?.id, screen]);
+
   const filteredSections = secFilter.trim()
     ? sections.filter((s) => s.name.toLowerCase().includes(secFilter.trim().toLowerCase()))
     : sections;
@@ -102,6 +119,7 @@ export function MobileWorkspace({
   };
 
   const openEditorForPage = async (pageId: string) => {
+    setMobileEditing(false);
     await workspace.loadPageDetail(pageId);
     onScreenChange('editor');
   };
@@ -111,6 +129,8 @@ export function MobileWorkspace({
     burstSparkles(e, softGlow);
     const created = await workspace.createPage(activeSection.id, null);
     if (created) {
+      autoEditPageIdRef.current = created.id;
+      setMobileEditing(true);
       onScreenChange('editor');
       window.setTimeout(() => titleInputRef.current?.focus(), 80);
     }
@@ -120,6 +140,8 @@ export function MobileWorkspace({
     burstSparkles(e, softGlow);
     const created = await workspace.createPage(target.sectionId, target.id);
     if (created) {
+      autoEditPageIdRef.current = created.id;
+      setMobileEditing(true);
       onScreenChange('editor');
       window.setTimeout(() => titleInputRef.current?.focus(), 80);
     }
@@ -616,6 +638,7 @@ export function MobileWorkspace({
               type="button"
               onClick={async () => {
                 await workspace.flushPendingSave();
+                setMobileEditing(false);
                 onScreenChange('pages');
               }}
               className="flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-bold cursor-pointer"
@@ -628,18 +651,24 @@ export function MobileWorkspace({
             </button>
 
             <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
-              <span
-                className={
-                  syncStatus === 'saving'
-                    ? 'text-indigo-400'
-                    : syncStatus === 'dirty'
-                      ? 'text-amber-400'
-                      : 'text-emerald-400'
-                }
-              >
-                ✦
-              </span>{' '}
-              {syncStatus === 'saving' ? '保存中' : syncStatus === 'dirty' ? '待同步' : '已同步'}
+              {mobileEditing ? (
+                <>
+                  <span
+                    className={
+                      syncStatus === 'saving'
+                        ? 'text-indigo-400'
+                        : syncStatus === 'dirty'
+                          ? 'text-amber-400'
+                          : 'text-emerald-400'
+                    }
+                  >
+                    ✦
+                  </span>{' '}
+                  {syncStatus === 'saving' ? '保存中' : syncStatus === 'dirty' ? '待同步' : '已同步'}
+                </>
+              ) : (
+                <span>只读浏览</span>
+              )}
             </span>
 
             <div className="flex items-center gap-1">
@@ -687,15 +716,24 @@ export function MobileWorkspace({
             className="flex-1 overflow-y-auto px-5 py-5 pb-24"
             style={{ background: 'var(--glass-canvas)' }}
           >
-            <input
-              ref={titleInputRef}
-              type="text"
-              value={activePage.title}
-              onChange={(e) => workspace.updateActivePageDraft({ title: e.target.value })}
-              placeholder="页面标题"
-              className="w-full text-[22px] font-extrabold bg-transparent outline-none mb-2"
-              style={{ color: 'var(--text-primary)' }}
-            />
+            {mobileEditing ? (
+              <input
+                ref={titleInputRef}
+                type="text"
+                value={activePage.title}
+                onChange={(e) => workspace.updateActivePageDraft({ title: e.target.value })}
+                placeholder="页面标题"
+                className="w-full text-[22px] font-extrabold bg-transparent outline-none mb-2"
+                style={{ color: 'var(--text-primary)' }}
+              />
+            ) : (
+              <h1
+                className="w-full text-[22px] font-extrabold mb-2 break-words"
+                style={{ color: 'var(--text-primary)' }}
+              >
+                {activePage.title || '无标题页面'}
+              </h1>
+            )}
             <div
               className="flex items-center gap-2 text-[11px] mb-4 pb-3"
               style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-soft)' }}
@@ -715,16 +753,32 @@ export function MobileWorkspace({
               )}
             </div>
             <NoteEditor
+              key={activePage.id}
               pageId={activePage.id}
               contentJson={activePage.contentJson}
               contentText={activePage.contentText}
               variant="mobile"
               softGlow={softGlow}
+              editable={mobileEditing}
               onChange={(payload) => workspace.updateActivePageDraft(payload)}
               onBlurSave={() => void workspace.flushPendingSave()}
+              onDoneEditing={() => setMobileEditing(false)}
               onToast={onToast}
             />
           </div>
+
+          {!mobileEditing && (
+            <button
+              type="button"
+              onClick={() => setMobileEditing(true)}
+              className="btn-crystal fixed right-5 z-30 flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-bold cursor-pointer"
+              style={{ bottom: 'max(1.25rem, calc(env(safe-area-inset-bottom) + 0.75rem))' }}
+              aria-label="编辑页面"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+              <span>编辑</span>
+            </button>
+          )}
         </div>
       )}
 

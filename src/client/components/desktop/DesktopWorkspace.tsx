@@ -1320,6 +1320,7 @@ export function DesktopWorkspace({
               </div>
 
               <NoteEditor
+                key={activePage.id}
                 pageId={activePage.id}
                 contentJson={activePage.contentJson}
                 contentText={activePage.contentText}
