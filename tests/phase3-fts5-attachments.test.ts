@@ -203,6 +203,34 @@ describe('AirNote Phase 3 — SQLite FTS5 Search & Isolated Attachments', () => 
     expect(getHtmlRes.headers.get('content-type')).toBe('application/octet-stream');
     expect(getHtmlRes.headers.get('content-disposition')).toContain('attachment');
 
+    // 2b. Downloading via filename-suffixed URL preserves exact filename & RFC 6266 headers
+    const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+    const formPdf = new FormData();
+    formPdf.append('file', new File([pdfBytes], '产品方案.pdf', { type: 'application/pdf' }));
+    const uploadPdfRes = await app.request(`/api/pages/${page.id}/attachments`, {
+      method: 'POST',
+      headers: { cookie: cookieAlice },
+      body: formPdf,
+    });
+    expect(uploadPdfRes.status).toBe(201);
+    const { attachment: pdfAtt } = await uploadPdfRes.json();
+    expect(pdfAtt.filename).toBe('产品方案.pdf');
+
+    const downloadPdfUrl = `${pdfAtt.url}/${encodeURIComponent(pdfAtt.filename)}?download=1`;
+    const getPdfRes = await app.request(downloadPdfUrl, { headers: { cookie: cookieAlice } });
+    expect(getPdfRes.status).toBe(200);
+    expect(getPdfRes.headers.get('content-type')).toBe('application/octet-stream');
+    const pdfDisposition = getPdfRes.headers.get('content-disposition') || '';
+    expect(pdfDisposition).toContain('attachment;');
+    expect(pdfDisposition).toContain('filename="____.pdf"');
+    expect(pdfDisposition).toContain(`filename*=UTF-8''${encodeURIComponent('产品方案.pdf')}`);
+    expect(new Uint8Array(await getPdfRes.arrayBuffer())).toEqual(pdfBytes);
+
+    // Cross-user IDOR on filename-suffixed route is also blocked
+    expect(
+      (await app.request(downloadPdfUrl, { headers: { cookie: cookieBob } })).status,
+    ).toBe(404);
+
     // 3. Strict IDOR defense: Bob & Admin cannot list, upload to, download, or delete Alice's attachments
     expect(
       (await app.request(imgAtt.url, { headers: { cookie: cookieBob } })).status,

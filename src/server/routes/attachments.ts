@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import type { AttachmentItem } from '../../shared/types.js';
 import { type AppDeps, type AppEnv, jsonError } from '../context.js';
 import { createScopedDb, ensureUserUploadDir } from '../db/scoped.js';
@@ -60,6 +60,20 @@ function mapAttachmentRow(row: AttachmentRow): AttachmentItem {
   };
 }
 
+function buildContentDisposition(inline: boolean, filename: string): string {
+  const type = inline ? 'inline' : 'attachment';
+  const asciiFallback =
+    filename
+      .replace(/[^\x20-\x7e]/g, '_')
+      .replace(/["\\;]/g, '_')
+      .trim() || 'attachment';
+  const encodedName = encodeURIComponent(filename).replace(
+    /[!'()*]/g,
+    (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `${type}; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`;
+}
+
 /**
  * 隔离附件路由：
  * - 物理分目录存储于 data/uploads/<user_id>/<uuid><ext>
@@ -72,10 +86,12 @@ export function createAttachmentRoutes(deps: AppDeps): Hono<AppEnv> {
 
   router.use('*', requireAuth);
 
-  // GET /api/attachments/:id
-  router.get('/:id', (c) => {
+  const serveAttachment = (c: Context<AppEnv>) => {
     const userId = c.get('user').id;
     const attachmentId = c.req.param('id');
+    if (!attachmentId) {
+      return jsonError(c, 404, 'NOT_FOUND', '附件不存在');
+    }
     const row = deps.db
       .prepare('SELECT * FROM attachments WHERE id = ? AND user_id = ?')
       .get(attachmentId, userId) as unknown as AttachmentRow | undefined;
@@ -93,10 +109,7 @@ export function createAttachmentRoutes(deps: AppDeps): Hono<AppEnv> {
     const fileBytes = fs.readFileSync(resolvedPath);
     const forceDownload = c.req.query('download') === '1';
     const canInline = !forceDownload && INLINE_SAFE_IMAGE_MIMES.has(row.mime_type);
-    const encodedName = encodeURIComponent(row.filename);
-    const disposition = canInline
-      ? `inline; filename*=UTF-8''${encodedName}`
-      : `attachment; filename*=UTF-8''${encodedName}`;
+    const disposition = buildContentDisposition(canInline, row.filename);
 
     return new Response(fileBytes, {
       status: 200,
@@ -108,7 +121,11 @@ export function createAttachmentRoutes(deps: AppDeps): Hono<AppEnv> {
         'Cache-Control': 'private, max-age=3600',
       },
     });
-  });
+  };
+
+  // GET /api/attachments/:id and GET /api/attachments/:id/:filename
+  router.get('/:id', serveAttachment);
+  router.get('/:id/:filename', serveAttachment);
 
   // DELETE /api/attachments/:id
   router.delete('/:id', (c) => {

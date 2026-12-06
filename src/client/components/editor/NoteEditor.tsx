@@ -80,6 +80,14 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function buildAttachmentDownloadUrl(att: AttachmentItem): string {
+  const safeSegment =
+    att.filename && att.filename !== '.' && att.filename !== '..'
+      ? `/${encodeURIComponent(att.filename)}`
+      : '';
+  return `${att.url}${safeSegment}?download=1`;
+}
+
 function isSafeOpenableUrl(rawHref: string): boolean {
   try {
     const parsed = new URL(rawHref, window.location.origin);
@@ -1109,7 +1117,8 @@ export function NoteEditor({
               >
                 <span>{att.mimeType.startsWith('image/') ? '🖼' : '📄'}</span>
                 <a
-                  href={`${att.url}?download=1`}
+                  href={buildAttachmentDownloadUrl(att)}
+                  download={att.filename}
                   className="font-semibold hover:underline max-w-[180px] truncate"
                   style={{ color: 'var(--text-primary)' }}
                 >
