@@ -7,16 +7,17 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Download, Laptop, Lock, Moon, ShieldCheck, Sparkles, Sun } from 'lucide-react';
+import { Download, Laptop, Lock, Monitor, Moon, ShieldCheck, Sparkles, Sun } from 'lucide-react';
 import type { AuthUser, PortalInfoResponse } from '@shared/types';
 import { ApiError, authApi, portalApi } from '@client/api/client';
 import { BrandLogo } from '@client/components/BrandLogo';
 import { burstSparkles } from '@client/utils/effects';
+import type { ThemeMode } from '@client/utils/theme';
 
 interface LoginPageProps {
-  theme: 'light' | 'dark';
+  theme: ThemeMode;
   softGlow: boolean;
-  onSetTheme: (next: 'light' | 'dark', evt?: MouseEvent) => void;
+  onSetTheme: (next: ThemeMode, evt?: MouseEvent) => void;
   onAuthenticated: (user: AuthUser) => void;
   onToast: (message: string) => void;
 }
@@ -268,9 +269,25 @@ export function LoginPage({
 
         <button
           type="button"
-          onClick={(e) => onSetTheme(theme === 'dark' ? 'light' : 'dark', e)}
-          aria-label={theme === 'dark' ? '切换为冰晶晨露主题' : '切换为星钻夜幕主题'}
-          title={theme === 'dark' ? '切换为冰晶晨露（浅色）' : '切换为星钻夜幕（深色）'}
+          onClick={(e) => {
+            const nextTheme: ThemeMode =
+              theme === 'light' ? 'dark' : theme === 'dark' ? 'auto' : 'light';
+            onSetTheme(nextTheme, e);
+          }}
+          aria-label={
+            theme === 'light'
+              ? '切换为星钻夜幕主题'
+              : theme === 'dark'
+                ? '切换为自动跟随系统外观'
+                : '切换为冰晶晨露主题'
+          }
+          title={
+            theme === 'light'
+              ? '当前：冰晶晨露（浅色），点击切换为深色'
+              : theme === 'dark'
+                ? '当前：星钻夜幕（深色），点击切换为自动'
+                : '当前：跟随系统（自动），点击切换为浅色'
+          }
           className="w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition-colors"
           style={{
             background: 'var(--glass-panel)',
@@ -278,7 +295,13 @@ export function LoginPage({
             color: 'var(--text-secondary)',
           }}
         >
-          {theme === 'dark' ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+          {theme === 'light' ? (
+            <Sun className="w-4 h-4" />
+          ) : theme === 'dark' ? (
+            <Moon className="w-4 h-4" />
+          ) : (
+            <Monitor className="w-4 h-4" />
+          )}
         </button>
       </header>
 

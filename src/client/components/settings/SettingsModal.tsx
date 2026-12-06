@@ -5,14 +5,16 @@ import { BrandLogo } from '@client/components/BrandLogo';
 import { SecuritySettingsPanel } from '@client/components/security/SecurityModal';
 import { burstSparkles } from '@client/utils/effects';
 import { downloadBlob } from '@client/utils/markdown';
+import type { ResolvedTheme, ThemeMode } from '@client/utils/theme';
 
 type SettingsTab = 'appearance' | 'security' | 'users' | 'audit' | 'data' | 'about';
 
 interface SettingsModalProps {
   currentUser: AuthUser;
-  theme: 'light' | 'dark';
+  theme: ThemeMode;
+  resolvedTheme: ResolvedTheme;
   softGlow: boolean;
-  onSetTheme: (next: 'light' | 'dark', evt?: MouseEvent) => void;
+  onSetTheme: (next: ThemeMode, evt?: MouseEvent) => void;
   onSetSoftGlow: (next: boolean, evt?: MouseEvent) => void;
   onUserUpdated: (user: AuthUser) => void;
   onDataImported: () => Promise<void>;
@@ -60,6 +62,7 @@ function formatTime(ts: number | null): string {
 export function SettingsModal({
   currentUser,
   theme,
+  resolvedTheme,
   softGlow,
   onSetTheme,
   onSetSoftGlow,
@@ -513,10 +516,10 @@ export function SettingsModal({
                 <div>
                   <div className="text-sm font-bold">深浅外观</div>
                   <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    在清爽明亮的「冰晶晨露」与静谧深邃的「星钻夜幕」之间自由切换
+                    在清爽明亮的「冰晶晨露」与静谧深邃的「星钻夜幕」之间自由切换，或自动跟随系统外观
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <button
                     type="button"
                     onClick={(e) => onSetTheme('light', e)}
@@ -566,6 +569,32 @@ export function SettingsModal({
                     <div className="text-xs font-extrabold">星钻夜幕（深色）</div>
                     <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
                       深邃低眩光，适合夜间沉浸书写
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={(e) => onSetTheme('auto', e)}
+                    className="p-3.5 rounded-2xl text-left cursor-pointer transition-all"
+                    style={{
+                      background: theme === 'auto' ? 'var(--brand-soft)' : 'var(--glass-input)',
+                      border: `1.5px solid ${theme === 'auto' ? 'var(--brand)' : 'var(--border-soft)'}`,
+                    }}
+                  >
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-base">🌗</span>
+                      {theme === 'auto' && (
+                        <span
+                          className="text-[10px] font-bold px-2 py-0.5 rounded-full"
+                          style={{ background: 'var(--brand)', color: '#fff' }}
+                        >
+                          当前
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs font-extrabold">跟随系统（自动）</div>
+                    <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      自动跟随设备外观（当前：{resolvedTheme === 'dark' ? '深色' : '浅色'}）
                     </div>
                   </button>
                 </div>

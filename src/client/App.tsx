@@ -15,15 +15,21 @@ import {
   triggerEntranceSheen,
   useSpecularTracking,
 } from '@client/utils/effects';
-
-type ThemeMode = 'light' | 'dark';
+import {
+  type ResolvedTheme,
+  type ThemeMode,
+  getSystemTheme,
+  readStoredTheme,
+  resolveTheme,
+  saveStoredTheme,
+  subscribeSystemTheme,
+} from '@client/utils/theme';
 
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [theme, setTheme] = useState<ThemeMode>(() =>
-    localStorage.getItem('airnote-theme') === 'dark' ? 'dark' : 'light',
-  );
+  const [theme, setTheme] = useState<ThemeMode>(readStoredTheme);
+  const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
   const [softGlow, setSoftGlow] = useState<boolean>(
     () => localStorage.getItem('airnote-glow') === 'soft',
   );
@@ -41,6 +47,16 @@ export function App() {
   }, []);
 
   const workspace = useWorkspace(Boolean(user), showToast);
+
+  useEffect(() => {
+    return subscribeSystemTheme(setSystemTheme);
+  }, []);
+
+  const resolvedTheme = resolveTheme(theme, systemTheme);
+
+  useEffect(() => {
+    document.documentElement.style.colorScheme = resolvedTheme;
+  }, [resolvedTheme]);
 
   useEffect(() => {
     if (!toast) return;
@@ -92,9 +108,15 @@ export function App() {
   const handleSetTheme = (next: ThemeMode, evt?: MouseEvent) => {
     if (next === theme) return;
     setTheme(next);
-    localStorage.setItem('airnote-theme', next);
+    saveStoredTheme(next);
     burstSparkles(evt, softGlow);
-    showToast(next === 'dark' ? '✦ 已切换为星钻夜幕主题' : '✦ 已切换为冰晶晨露主题');
+    if (next === 'auto') {
+      showToast(
+        `✦ 已切换为自动外观（当前跟随系统：${systemTheme === 'dark' ? '星钻夜幕' : '冰晶晨露'}）`,
+      );
+    } else {
+      showToast(next === 'dark' ? '✦ 已切换为星钻夜幕主题' : '✦ 已切换为冰晶晨露主题');
+    }
   };
 
   const handleSetSoftGlow = (next: boolean, evt?: MouseEvent) => {
@@ -134,7 +156,7 @@ export function App() {
     setMobileScreen('editor');
   };
 
-  const rootClass = `airnote-root theme-${theme} ${softGlow ? 'glow-soft' : ''}`;
+  const rootClass = `airnote-root theme-${resolvedTheme} ${softGlow ? 'glow-soft' : ''}`;
 
   return (
     <div className={rootClass}>
@@ -258,6 +280,7 @@ export function App() {
         <SettingsModal
           currentUser={user}
           theme={theme}
+          resolvedTheme={resolvedTheme}
           softGlow={softGlow}
           onSetTheme={handleSetTheme}
           onSetSoftGlow={handleSetSoftGlow}
