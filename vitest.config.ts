@@ -12,5 +12,7 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/**/*.test.ts'],
+    // tests/workers/** 运行在真实 workerd（Miniflare）中，见 vitest.workers.config.ts
+    exclude: ['tests/workers/**', 'node_modules/**'],
   },
 });

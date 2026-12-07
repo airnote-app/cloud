@@ -3,9 +3,11 @@ import { stdin as input, stdout as output } from 'node:process';
 import { passwordSchema, usernameSchema } from '../../shared/validators.js';
 import { loadConfig } from '../config.js';
 import { initDatabase } from '../db/client.js';
+import { seedWelcomeWorkspaceForUser } from '../db/welcome-seed.js';
 import { writeAuditLog } from '../security/audit.js';
 import { generateId } from '../security/crypto.js';
-import { generateTemporaryPassword, hashPassword } from '../security/password.js';
+import { generateTemporaryPassword } from '../security/password.js';
+import { hashPassword } from '../security/password-argon2.js';
 
 function readArg(flag: string): string | undefined {
   const idx = process.argv.indexOf(flag);
@@ -89,12 +91,16 @@ async function main() {
     const passwordHash = await hashPassword(passCheck.data);
     const now = Date.now();
 
-    db.prepare(
-      `INSERT INTO users (
-         id, username, display_name, password_hash, role, status,
-         totp_enabled, must_change_password, created_at
-       ) VALUES (?, ?, ?, ?, 'admin', 'active', 0, 0, ?)`,
-    ).run(id, userCheck.data, displayName.trim(), passwordHash, now);
+    db.transaction(() => {
+      db.prepare(
+        `INSERT INTO users (
+           id, username, display_name, password_hash, role, status,
+           totp_enabled, must_change_password, created_at
+         ) VALUES (?, ?, ?, ?, 'admin', 'active', 0, 0, ?)`,
+      ).run(id, userCheck.data, displayName.trim(), passwordHash, now);
+
+      seedWelcomeWorkspaceForUser(db, id, 'admin', now);
+    });
 
     writeAuditLog(db, {
       actorId: id,

@@ -51,6 +51,11 @@ export const eventsApi = {
   getStreamUrl(): string {
     return `/api/events?clientId=${encodeURIComponent(TAB_CLIENT_ID)}`;
   },
+  /** Cloudflare DO WebSocket 通道（同源，浏览器自动携带会话 Cookie 与 Origin） */
+  getWsUrl(): string {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/api/events/ws?clientId=${encodeURIComponent(TAB_CLIENT_ID)}`;
+  },
 };
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -90,6 +95,17 @@ export const portalApi = {
 export const authApi = {
   me(): Promise<{ user: AuthUser }> {
     return request('/api/auth/me');
+  },
+
+  setupAdmin(input: {
+    username: string;
+    displayName: string;
+    password: string;
+  }): Promise<{ status: 'authenticated'; user: AuthUser }> {
+    return request('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   },
 
   login(username: string, password: string): Promise<LoginResponse> {
@@ -181,8 +197,16 @@ export const adminApi = {
     });
   },
 
-  async exportData(): Promise<{ blob: Blob; filename: string }> {
-    const res = await fetch('/api/admin/data/export', {
+  /**
+   * 导出 .airnote 备份。附件总量超过单包上限时服务端返回 409 BACKUP_VOLUMES_REQUIRED
+   * （details.totalVolumes），调用方需按 volume=1..N 逐卷下载；splitMb 可强制分卷（用于迁移到 Cloudflare）。
+   */
+  async exportData(opts: { volume?: number; splitMb?: number } = {}): Promise<{ blob: Blob; filename: string }> {
+    const qs = new URLSearchParams();
+    if (opts.volume) qs.set('volume', String(opts.volume));
+    if (opts.splitMb) qs.set('splitMb', String(opts.splitMb));
+    const query = qs.toString();
+    const res = await fetch(`/api/admin/data/export${query ? `?${query}` : ''}`, {
       method: 'GET',
       credentials: 'include',
     });
@@ -192,6 +216,7 @@ export const adminApi = {
         res.status,
         data?.error?.code || 'EXPORT_ERROR',
         data?.error?.message || `导出失败 (${res.status})`,
+        data?.error?.details,
       );
     }
     const disposition = res.headers.get('content-disposition') ?? '';

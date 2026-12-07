@@ -17,6 +17,16 @@ export const loginSchema = z.object({
   password: z.string().min(1, '请输入密码'),
 });
 
+export const setupAdminSchema = z.object({
+  username: usernameSchema,
+  displayName: z
+    .string()
+    .trim()
+    .min(1, '请输入管理员显示姓名')
+    .max(60, '姓名长度不能超过 60 个字符'),
+  password: passwordSchema,
+});
+
 export const verify2faSchema = z.object({
   challengeToken: z.string().min(10, '无效的验证令牌'),
   code: z.string().trim().min(6, '请输入验证码').max(20, '验证码格式不正确'),
@@ -113,12 +123,54 @@ export const updateSectionSchema = z.object({
   notebookId: z.string().min(1).optional(),
 });
 
+/**
+ * 页面正文上限（按 UTF-8 字节，contentJson + contentText 合计）。
+ * Cloudflare DO SQLite 单行上限 8 MB，预留 2 MB 给标题与其余列；Node 与 DO 两端保持一致。
+ */
+export const MAX_PAGE_CONTENT_BYTES = 6 * 1024 * 1024;
+/** 搜索词最大长度（字符），超出部分截断。 */
+export const MAX_SEARCH_QUERY_LENGTH = 200;
+
+export function utf8ByteLength(value: string): number {
+  // 不分配缓冲区地计算 UTF-8 字节数（前端每次保存可能校验数 MB 文本）
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+function checkPageContentSize(
+  value: { contentJson?: string; contentText?: string },
+  ctx: z.RefinementCtx,
+): void {
+  const total = utf8ByteLength(value.contentJson ?? '') + utf8ByteLength(value.contentText ?? '');
+  if (total > MAX_PAGE_CONTENT_BYTES) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['contentJson'],
+      message: `页面内容过大（约 ${(total / 1024 / 1024).toFixed(1)} MB），单个页面正文上限为 6 MB，请将内容拆分到多个页面，或将大图改为附件上传`,
+    });
+  }
+}
+
 export const createPageSchema = z.object({
   title: z.string().max(200).optional().default(''),
   parentPageId: z.string().min(1).nullable().optional().default(null),
   contentJson: z.string().optional(),
   contentText: z.string().optional(),
-});
+}).superRefine(checkPageContentSize);
 
 export const updatePageSchema = z.object({
   title: z.string().max(200).optional(),
@@ -130,4 +182,4 @@ export const updatePageSchema = z.object({
   parentPageId: z.string().min(1).nullable().optional(),
   sortOrder: z.number().int().min(0).optional(),
   expectedUpdatedAt: z.number().int().positive().optional(),
-});
+}).superRefine(checkPageContentSize);

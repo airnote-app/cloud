@@ -1,6 +1,5 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import { MAX_SEARCH_QUERY_LENGTH } from '../../shared/validators.js';
+import type { SqlDb } from '../adapters/db/types.js';
 import {
   GEM_COLORS,
   type NotebookItem,
@@ -110,7 +109,7 @@ function mapPageDetail(row: PageRow): PageDetail {
  */
 export class ScopedDatabase {
   constructor(
-    private readonly db: DatabaseSync,
+    private readonly db: SqlDb,
     public readonly userId: string,
   ) {}
 
@@ -239,8 +238,7 @@ export class ScopedDatabase {
 
     let defaultSection: SectionItem | undefined;
 
-    this.db.exec('BEGIN');
-    try {
+    this.db.transaction(() => {
       this.db
         .prepare(
           `INSERT INTO notebooks (id, user_id, name, icon, color, sort_order, created_at, updated_at)
@@ -268,11 +266,7 @@ export class ScopedDatabase {
           updatedAt: now,
         };
       }
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     const notebook = this.getNotebook(id)!;
     return { notebook, defaultSection };
@@ -312,16 +306,11 @@ export class ScopedDatabase {
       'UPDATE notebooks SET sort_order = ?, updated_at = ? WHERE id = ? AND user_id = ?',
     );
     const now = Date.now();
-    this.db.exec('BEGIN');
-    try {
+    this.db.transaction(() => {
       orderedIds.forEach((id, idx) => {
         stmt.run(idx, now, id, this.userId);
       });
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
   }
 
   deleteNotebook(notebookId: string): boolean {
@@ -338,19 +327,14 @@ export class ScopedDatabase {
       )
       .all(notebookId, this.userId) as unknown as Array<{ id: string }>;
 
-    this.db.exec('BEGIN');
-    try {
+    this.db.transaction(() => {
       for (const p of pageRows) {
         this.removePageFts(p.id);
       }
       this.db
         .prepare('DELETE FROM notebooks WHERE id = ? AND user_id = ?')
         .run(notebookId, this.userId);
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
     return true;
   }
 
@@ -509,16 +493,11 @@ export class ScopedDatabase {
       'UPDATE sections SET sort_order = ?, updated_at = ? WHERE id = ? AND notebook_id = ? AND user_id = ?',
     );
     const now = Date.now();
-    this.db.exec('BEGIN');
-    try {
+    this.db.transaction(() => {
       orderedIds.forEach((id, idx) => {
         stmt.run(idx, now, id, notebookId, this.userId);
       });
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
     return true;
   }
 
@@ -532,19 +511,14 @@ export class ScopedDatabase {
       .prepare('SELECT id FROM pages WHERE section_id = ? AND user_id = ?')
       .all(sectionId, this.userId) as unknown as Array<{ id: string }>;
 
-    this.db.exec('BEGIN');
-    try {
+    this.db.transaction(() => {
       for (const p of pageRows) {
         this.removePageFts(p.id);
       }
       this.db
         .prepare('DELETE FROM sections WHERE id = ? AND user_id = ?')
         .run(sectionId, this.userId);
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
     return true;
   }
 
@@ -655,8 +629,7 @@ export class ScopedDatabase {
     const now = Date.now();
     const title = input.title ?? '';
 
-    this.db.exec('BEGIN');
-    try {
+    this.db.transaction(() => {
       let sortOrder = 0;
       if (resolvedParentId) {
         const parentRow = this.db
@@ -708,11 +681,7 @@ export class ScopedDatabase {
         );
 
       this.upsertPageFts(id, title, input.contentText ?? '');
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     return this.getPage(id);
   }
@@ -797,8 +766,7 @@ export class ScopedDatabase {
     // Guarantee strictly monotonic updated_at so optimistic concurrency detects sub-ms writes
     const now = Math.max(Date.now(), existing.updated_at + 1);
 
-    this.db.exec('BEGIN');
-    try {
+    this.db.transaction(() => {
       this.db
         .prepare(
           `UPDATE pages
@@ -834,11 +802,7 @@ export class ScopedDatabase {
       } else {
         this.upsertPageFts(pageId, nextTitle, nextContentText);
       }
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     const updated = this.getPage(pageId);
     if (!updated) return { status: 'not_found' };
@@ -871,16 +835,11 @@ export class ScopedDatabase {
     const stmt = this.db.prepare(
       'UPDATE pages SET sort_order = ? WHERE id = ? AND section_id = ? AND user_id = ?',
     );
-    this.db.exec('BEGIN');
-    try {
+    this.db.transaction(() => {
       orderedIds.forEach((id, idx) => {
         stmt.run(idx, id, sectionId, this.userId);
       });
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
     return true;
   }
 
@@ -890,8 +849,7 @@ export class ScopedDatabase {
       .get(pageId, this.userId);
     if (!existing) return false;
 
-    this.db.exec('BEGIN');
-    try {
+    this.db.transaction(() => {
       this.removePageFts(pageId);
       if (permanent) {
         this.db
@@ -904,11 +862,7 @@ export class ScopedDatabase {
           )
           .run(Date.now(), pageId, this.userId);
       }
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
     return true;
   }
 
@@ -917,19 +871,14 @@ export class ScopedDatabase {
       .prepare('SELECT id FROM pages WHERE user_id = ? AND is_deleted = 1')
       .all(this.userId) as unknown as Array<{ id: string }>;
 
-    this.db.exec('BEGIN');
-    try {
+    this.db.transaction(() => {
       for (const row of trashRows) {
         this.removePageFts(row.id);
       }
       this.db
         .prepare('DELETE FROM pages WHERE user_id = ? AND is_deleted = 1')
         .run(this.userId);
-      this.db.exec('COMMIT');
-    } catch (err) {
-      this.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
     return trashRows.length;
   }
 
@@ -942,7 +891,7 @@ export class ScopedDatabase {
   }
 
   searchPagesQuick(rawQuery: string, limit = 30): PageSummary[] {
-    const q = rawQuery.trim();
+    const q = rawQuery.trim().slice(0, MAX_SEARCH_QUERY_LENGTH);
     if (!q) {
       const rows = this.db
         .prepare(
@@ -959,7 +908,6 @@ export class ScopedDatabase {
       return rows.map(mapPageSummary);
     }
 
-    const likePattern = `%${q.replace(/[%_]/g, '\\$&')}%`;
     const rows = this.db
       .prepare(
         `SELECT p.*, s.notebook_id, s.name AS section_name, s.color AS section_color,
@@ -968,7 +916,7 @@ export class ScopedDatabase {
          JOIN sections s ON s.id = p.section_id AND s.user_id = ?
          JOIN notebooks n ON n.id = s.notebook_id AND n.user_id = ?
          WHERE p.user_id = ? AND p.is_deleted = 0
-           AND (p.title LIKE ? ESCAPE '\\' OR p.content_text LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\')
+           AND (instr(lower(p.title), lower(?)) > 0 OR instr(lower(p.content_text), lower(?)) > 0 OR instr(lower(s.name), lower(?)) > 0)
          ORDER BY p.updated_at DESC
          LIMIT ?`,
       )
@@ -976,9 +924,9 @@ export class ScopedDatabase {
         this.userId,
         this.userId,
         this.userId,
-        likePattern,
-        likePattern,
-        likePattern,
+        q,
+        q,
+        q,
         limit,
       ) as unknown as PageRow[];
 
@@ -986,13 +934,7 @@ export class ScopedDatabase {
   }
 }
 
-export function createScopedDb(db: DatabaseSync, userId: string): ScopedDatabase {
+export function createScopedDb(db: SqlDb, userId: string): ScopedDatabase {
   return new ScopedDatabase(db, userId);
 }
 
-export function ensureUserUploadDir(uploadsDir: string, userId: string): string {
-  const safeUserId = path.basename(userId);
-  const dir = path.resolve(uploadsDir, safeUserId);
-  fs.mkdirSync(dir, { recursive: true });
-  return dir;
-}

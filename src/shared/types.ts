@@ -87,7 +87,8 @@ export interface AdminResetPasswordResponse {
 
 export interface AdminImportDataResponse {
   ok: true;
-  mode: 'merge' | 'overwrite';
+  /** attachments：附件分卷导入（仅补写当前缺失的附件二进制） */
+  mode: 'merge' | 'overwrite' | 'attachments';
   requiresRelogin: boolean;
   stats: {
     users: number;
@@ -96,6 +97,13 @@ export interface AdminImportDataResponse {
     pages: number;
     attachments: number;
   };
+  volume?: { index: number; total: number; kind: 'data' | 'files' };
+}
+
+export interface BackupVolumesRequiredDetails {
+  totalVolumes: number;
+  totalAttachmentBytes: number;
+  volumeLimitBytes: number;
 }
 
 export interface AuditLogItem {
@@ -198,6 +206,7 @@ export interface SearchResultItem {
 }
 
 export interface PortalInfoResponse {
+  initialized: boolean;
   desktopClient: {
     available: boolean;
     platform: 'macOS';
@@ -205,7 +214,11 @@ export interface PortalInfoResponse {
     downloadUrl: string | null;
     sizeBytes: number | null;
   };
+  /** 实时同步传输层：Node/Docker 为 'sse'，Cloudflare DO 为 'ws'（缺省按 'sse' 处理） */
+  realtimeTransport?: RealtimeTransport;
 }
+
+export type RealtimeTransport = 'sse' | 'ws';
 
 // Multi-device Realtime Sync (SSE)
 export type WorkspaceEventType =

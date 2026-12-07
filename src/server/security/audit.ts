@@ -1,4 +1,4 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { SqlDb } from '../adapters/db/types.js';
 import { generateId } from './crypto.js';
 
 export interface AuditLogInput {
@@ -8,7 +8,7 @@ export interface AuditLogInput {
   ipAddress?: string | null;
 }
 
-export function writeAuditLog(db: DatabaseSync, input: AuditLogInput): void {
+export function writeAuditLog(db: SqlDb, input: AuditLogInput): void {
   db.prepare(
     `INSERT INTO audit_logs (id, actor_id, action, target_info, ip_address, created_at)
      VALUES (?, ?, ?, ?, ?, ?)`,

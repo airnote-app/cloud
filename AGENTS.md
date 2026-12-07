@@ -16,14 +16,16 @@
 ```bash
 npm run dev          # 并行启动后端 (:3100) 与前端 Vite (:5173，代理 /api -> :3100)
 npm run typecheck    # 全仓 TypeScript 严格类型检查
-npm test             # 运行 Vitest 全量自动化测试（4 个阶段测试套件）
+npm test             # 运行 Vitest 全量自动化测试（Node 运行时）
+npm run test:cf      # 在真实 workerd + SQLite Durable Object 中运行 Cloudflare 测试（需先 build:client）
+npm run dev:cf       # 本地以 wrangler dev 运行 Cloudflare 版本
 npm run build        # 构建前端 dist/client 与后端 dist/server
 npm start            # 生产单进程启动（同时托管 /api/* 与 dist/client）
 npm run init-admin   # 初始化首位管理员账号
 npm run backup       # SQLite WAL 在线热备份
 ```
 
-**修改代码后的最低交付门槛**：至少确保 `npm run typecheck`、`npm test` 通过；涉及构建/路由/前端静态托管改动时同时运行 `npm run build`。
+**修改代码后的最低交付门槛**：至少确保 `npm run typecheck`（含 Worker 配置）、`npm test` 通过；涉及数据库、附件、认证、实时同步或备份时同时运行 `npm run test:cf`；涉及构建/路由/前端静态托管改动时同时运行 `npm run build`。
 **版本发布约定**：每次发布新版本（线上部署或 Pake 桌面端打包）前，必须按语义化版本递增 `package.json` 中的 `version`。网页版「设置 → 关于」与 `deploy/build-desktop-pake.sh` 均自动读取 `package.json` 的 `version`，确保网页版与 Pake 桌面端版本号始终保持一致。
 
 ## 3. 绝对不可违反的红线
@@ -71,6 +73,7 @@ src/
 - **后端分层与错误处理**：当前保持轻量结构（`routes/` + `db/scoped.ts` + `security/`），无单独 `services/` 目录；业务错误统一使用 `src/server/context.ts` 的 `jsonError(c, status, code, message, details?)`，返回 `{ error: { code, message, details? } }`。
 - **关键环境变量**：主密钥环境变量为 `MASTER_KEY`（64 位 hex，见 `.env.example` 与 `src/server/config.ts`）。
 - **变更联动**：修改字段、API 或表结构时，同步更新 `src/shared/`、`src/server/db/client.ts`、对应测试以及 `docs/` 相关章节。
+- **依赖分类**：`dependencies` 只放 Node 服务端运行时（Docker 运行镜像）真正需要的包；前端（Vite 打包）与 Cloudflare Worker（wrangler 打包）只在构建期使用的库一律放 `devDependencies`。Worker 专属代码放在 `src/server/adapters/cloudflare/`（不参与 Node 构建）。Dockerfile 构建阶段会移除 wrangler 与 `@cloudflare/*` 工具链，新增同类工具时请同步更新 Dockerfile。
 
 ## 5. 文档索引（按需深入阅读）
 

@@ -17,7 +17,9 @@ import type { ThemeMode } from '@client/utils/theme';
 interface LoginPageProps {
   theme: ThemeMode;
   softGlow: boolean;
+  initialPortalInfo?: PortalInfoResponse | null;
   onSetTheme: (next: ThemeMode, evt?: MouseEvent) => void;
+  onInitialized?: () => void;
   onAuthenticated: (user: AuthUser) => void;
   onToast: (message: string) => void;
 }
@@ -33,25 +35,35 @@ function formatFileSize(bytes: number | null): string | null {
 export function LoginPage({
   theme,
   softGlow,
+  initialPortalInfo = null,
   onSetTheme,
+  onInitialized,
   onAuthenticated,
   onToast,
 }: LoginPageProps) {
   const [step, setStep] = useState<'password' | '2fa'>('password');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
+  const [setupUsername, setSetupUsername] = useState('');
+  const [setupDisplayName, setSetupDisplayName] = useState('');
+  const [setupPassword, setSetupPassword] = useState('');
+  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
   const [challengeToken, setChallengeToken] = useState('');
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [useRecovery, setUseRecovery] = useState(false);
   const [recoveryCode, setRecoveryCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [portalInfo, setPortalInfo] = useState<PortalInfoResponse | null>(null);
+  const [portalInfo, setPortalInfo] = useState<PortalInfoResponse | null>(initialPortalInfo);
 
   const digitRefs = useRef<Array<HTMLInputElement | null>>([]);
   const appVersion = typeof __APP_VERSION__ === 'string' ? __APP_VERSION__ : '0.2.0';
 
   useEffect(() => {
+    if (initialPortalInfo) {
+      setPortalInfo(initialPortalInfo);
+      return;
+    }
     let active = true;
     portalApi
       .info()
@@ -64,7 +76,57 @@ export function LoginPage({
     return () => {
       active = false;
     };
-  }, []);
+  }, [initialPortalInfo]);
+
+  const isSetupMode = portalInfo?.initialized === false;
+
+  const handleSetupSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    const trimmedUsername = setupUsername.trim();
+    const trimmedDisplayName = setupDisplayName.trim();
+    if (!trimmedUsername) {
+      setError('请输入管理员登录账号');
+      return;
+    }
+    if (!trimmedDisplayName) {
+      setError('请输入管理员显示姓名');
+      return;
+    }
+    if (setupPassword.length < 8) {
+      setError('管理员密码长度至少为 8 位');
+      return;
+    }
+    if (setupPassword !== setupConfirmPassword) {
+      setError('两次输入的密码不一致');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const res = await authApi.setupAdmin({
+        username: trimmedUsername,
+        displayName: trimmedDisplayName,
+        password: setupPassword,
+      });
+      setPortalInfo((prev) => (prev ? { ...prev, initialized: true } : prev));
+      onInitialized?.();
+      burstSparkles(null, softGlow);
+      onToast('✦ 超级管理员已创建，欢迎使用 AirNote');
+      onAuthenticated(res.user);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'ALREADY_INITIALIZED') {
+        setPortalInfo((prev) => (prev ? { ...prev, initialized: true } : prev));
+        onInitialized?.();
+        setError('系统已完成初始化，请直接使用账号登录');
+      } else {
+        setError(err instanceof ApiError ? err.message : '初始化失败，请检查网络连接后重试');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handlePasswordSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -318,26 +380,34 @@ export function LoginPage({
               }}
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>私有云端笔记空间</span>
+              <span>{isSetupMode ? '首次部署初始化' : '私有云端笔记空间'}</span>
             </div>
 
             <div>
               <h1 className="text-4xl font-extrabold tracking-tight leading-[1.18]">
-                轻盈如风，私密如初
+                {isSetupMode ? '欢迎来到 AirNote' : '轻盈如风，私密如初'}
               </h1>
               <p
                 className="text-[15px] mt-4 leading-relaxed max-w-[400px]"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                受邀成员专属的多端云端记事本。笔记本、彩晶分区与页面层级清晰有序，数据严格隔离存储于本私有实例。
+                {isSetupMode
+                  ? '系统尚未初始化。创建首位超级管理员账号后，即可立即开启私有云端笔记空间，并随时在设置中邀请其他成员或开启 2FA 保护。'
+                  : '受邀成员专属的多端云端记事本。笔记本、彩晶分区与页面层级清晰有序，数据严格隔离存储于本私有实例。'}
               </p>
             </div>
 
             <div className="flex flex-wrap gap-2.5">
-              {[
-                { icon: Lock, label: '封闭邀请制' },
-                { icon: ShieldCheck, label: '自选 2FA 保护' },
-              ].map(({ icon: Icon, label }) => (
+              {(isSetupMode
+                ? [
+                    { icon: ShieldCheck, label: '初始化后自动登录' },
+                    { icon: Lock, label: '完成后自动关闭此入口' },
+                  ]
+                : [
+                    { icon: Lock, label: '封闭邀请制' },
+                    { icon: ShieldCheck, label: '自选 2FA 保护' },
+                  ]
+              ).map(({ icon: Icon, label }) => (
                 <span
                   key={label}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium"
@@ -364,10 +434,18 @@ export function LoginPage({
                   <BrandLogo size="lg" />
                 </div>
                 <h2 className="text-2xl font-extrabold tracking-tight">
-                  {step === 'password' ? '登录 AirNote' : '两步安全验证'}
+                  {isSetupMode
+                    ? '初始化超级管理员'
+                    : step === 'password'
+                      ? '登录 AirNote'
+                      : '两步安全验证'}
                 </h2>
                 <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
-                  {step === 'password' ? '请使用受邀成员账号进入你的私密工作台' : '验证通过后将建立加密会话'}
+                  {isSetupMode
+                    ? '设置首位管理员账号，完成后将自动切换为封闭邀请制'
+                    : step === 'password'
+                      ? '请使用受邀成员账号进入你的私密工作台'
+                      : '验证通过后将建立加密会话'}
                 </p>
               </div>
 
@@ -384,7 +462,138 @@ export function LoginPage({
                 </div>
               )}
 
-              {step === 'password' ? (
+              {isSetupMode ? (
+                <form onSubmit={handleSetupSubmit} className="space-y-3.5">
+                  <div>
+                    <label
+                      htmlFor="setup-username"
+                      className="block text-xs font-semibold mb-1.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      管理员登录账号 / 邮箱
+                    </label>
+                    <input
+                      id="setup-username"
+                      type="text"
+                      autoComplete="username"
+                      autoFocus
+                      required
+                      maxLength={100}
+                      value={setupUsername}
+                      onChange={(e) => setSetupUsername(e.target.value)}
+                      placeholder="例如：admin@airnote.local"
+                      className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
+                      style={{
+                        background: 'var(--glass-input)',
+                        border: '1px solid var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="setup-display-name"
+                      className="block text-xs font-semibold mb-1.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      显示姓名
+                    </label>
+                    <input
+                      id="setup-display-name"
+                      type="text"
+                      autoComplete="name"
+                      required
+                      maxLength={60}
+                      value={setupDisplayName}
+                      onChange={(e) => setSetupDisplayName(e.target.value)}
+                      placeholder="例如：管理员"
+                      className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
+                      style={{
+                        background: 'var(--glass-input)',
+                        border: '1px solid var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="setup-password"
+                      className="block text-xs font-semibold mb-1.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      管理员密码（至少 8 位）
+                    </label>
+                    <input
+                      id="setup-password"
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      minLength={8}
+                      maxLength={128}
+                      value={setupPassword}
+                      onChange={(e) => setSetupPassword(e.target.value)}
+                      placeholder="请输入安全密码"
+                      className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
+                      style={{
+                        background: 'var(--glass-input)',
+                        border: '1px solid var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="setup-confirm-password"
+                      className="block text-xs font-semibold mb-1.5"
+                      style={{ color: 'var(--text-secondary)' }}
+                    >
+                      确认密码
+                    </label>
+                    <input
+                      id="setup-confirm-password"
+                      type="password"
+                      autoComplete="new-password"
+                      required
+                      minLength={8}
+                      maxLength={128}
+                      value={setupConfirmPassword}
+                      onChange={(e) => setSetupConfirmPassword(e.target.value)}
+                      placeholder="请再次输入密码"
+                      className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
+                      style={{
+                        background: 'var(--glass-input)',
+                        border: '1px solid var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    className="btn-crystal w-full py-3 rounded-2xl text-sm font-semibold cursor-pointer mt-1"
+                  >
+                    {loading ? '正在初始化...' : '创建管理员并进入工作台'}
+                  </button>
+
+                  <div className="text-center pt-1.5">
+                    <span
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px]"
+                      style={{
+                        background: 'var(--glass-subtle)',
+                        border: '1px solid var(--border-soft)',
+                        color: 'var(--text-muted)',
+                      }}
+                    >
+                      <Lock className="w-3 h-3" />
+                      初始化完成后此入口永久关闭，后续成员由管理员创建
+                    </span>
+                  </div>
+                </form>
+              ) : step === 'password' ? (
                 <form onSubmit={handlePasswordSubmit} className="space-y-4">
                   <div>
                     <label

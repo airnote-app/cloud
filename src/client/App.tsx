@@ -1,6 +1,6 @@
 import { type MouseEvent, useCallback, useEffect, useState } from 'react';
-import type { AuthUser, SearchResultItem } from '@shared/types';
-import { authApi } from '@client/api/client';
+import type { AuthUser, PortalInfoResponse, SearchResultItem } from '@shared/types';
+import { authApi, portalApi } from '@client/api/client';
 import { BrandLogo } from '@client/components/BrandLogo';
 import { LoginPage } from '@client/components/auth/LoginPage';
 import { DesktopWorkspace } from '@client/components/desktop/DesktopWorkspace';
@@ -28,6 +28,7 @@ import {
 
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [portalInfo, setPortalInfo] = useState<PortalInfoResponse | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [theme, setTheme] = useState<ThemeMode>(readStoredTheme);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
@@ -47,7 +48,7 @@ export function App() {
     setToast(message);
   }, []);
 
-  const workspace = useWorkspace(Boolean(user), showToast);
+  const workspace = useWorkspace(Boolean(user), showToast, portalInfo?.realtimeTransport ?? 'sse');
 
   useEffect(() => {
     return subscribeSystemTheme(setSystemTheme);
@@ -67,13 +68,17 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    authApi
-      .me()
-      .then((res) => {
-        if (active) setUser(res.user);
-      })
-      .catch(() => {
-        if (active) setUser(null);
+    Promise.allSettled([authApi.me(), portalApi.info()])
+      .then(([meRes, portalRes]) => {
+        if (!active) return;
+        if (meRes.status === 'fulfilled') {
+          setUser(meRes.value.user);
+        } else {
+          setUser(null);
+        }
+        if (portalRes.status === 'fulfilled') {
+          setPortalInfo(portalRes.value);
+        }
       })
       .finally(() => {
         if (active) setCheckingAuth(false);
@@ -208,8 +213,13 @@ export function App() {
         <LoginPage
           theme={theme}
           softGlow={softGlow}
+          initialPortalInfo={portalInfo}
           onSetTheme={handleSetTheme}
+          onInitialized={() => {
+            setPortalInfo((prev) => (prev ? { ...prev, initialized: true } : prev));
+          }}
           onAuthenticated={(authedUser) => {
+            setPortalInfo((prev) => (prev ? { ...prev, initialized: true } : prev));
             setMobileScreen('notebooks');
             setUser(authedUser);
           }}
