@@ -14,6 +14,7 @@ import { DoRateLimitStore } from './adapters/cloudflare/do-rate-limit-store.js';
 import { resolveDoMasterKey } from './adapters/cloudflare/do-master-key.js';
 import { DoSqliteDb } from './adapters/cloudflare/do-sqlite.js';
 import { DoSqliteBlobStorage } from './adapters/cloudflare/do-sqlite-blob.js';
+import { verifyArgon2idPortable } from './adapters/cloudflare/argon2-portable.js';
 import { DoWebSocketEventHub, closeCodeForEcho } from './adapters/cloudflare/do-ws-hub.js';
 import type { WorkerEnv } from './adapters/cloudflare/env.js';
 import { R2BlobStorage } from './adapters/cloudflare/r2-blob.js';
@@ -21,7 +22,6 @@ import { FallbackBlobStorage } from './adapters/storage/fallback.js';
 import { createApp } from './app.js';
 import type { AppEnv } from './context.js';
 import { purgeExpiredAuthState, runSchemaMigrations } from './db/schema.js';
-import { verifyArgon2idPortable } from './security/argon2-portable.js';
 import { Pbkdf2PasswordHasher } from './security/password.js';
 import { DualDimensionRateLimiter } from './security/rate-limit.js';
 

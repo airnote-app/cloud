@@ -4,7 +4,10 @@ FROM node:24-slim AS builder
 WORKDIR /app
 
 COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+# Cloudflare 部署与测试工具链（wrangler、workerd 等，约 190 MB，且仅提供 x64 / arm64 二进制）不参与 Node 镜像构建：
+# 先从清单中移除，其余依赖仍按 package-lock.json 锁定的版本安装。
+RUN npm pkg delete devDependencies.wrangler "devDependencies.@cloudflare/vitest-plugin" "devDependencies.@cloudflare/workers-types" \
+ && npm install --no-audit --no-fund
 
 COPY tsconfig.json tsconfig.server.json vite.config.ts index.html ./
 COPY public ./public

@@ -1,6 +1,6 @@
 .git
 .DS_Store
-node_modules
+**/node_modules
 dist
 data
 deploy
@@ -10,3 +10,5 @@ tests
 .env.local
 coverage
 *.log
+.wrangler
+.dev.vars
