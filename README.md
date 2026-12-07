@@ -99,11 +99,11 @@ server {
 
 ### 5. Docker 容器部署
 
-仓库已包含 `Dockerfile` 与 `deploy/docker-compose.yml`（默认容器内监听 `3100` 端口并映射到宿主机 `8843`，持久化挂载 `/app/data`）：
+仓库根目录已包含 `Dockerfile` 与通用 [docker-compose.yml](./docker-compose.yml)（默认映射 `3100:3100`，持久化挂载 `./data:/app/data`，支持通过 `AIRNOTE_PORT`、`MASTER_KEY` 等环境变量覆盖）：
 
 ```bash
-# 本地构建并启动容器（需自行准备宿主机 data/ 目录及 .master.key）
-docker compose -f deploy/docker-compose.yml up -d --build
+# 本地构建并启动容器（首次启动前可配置 .env 中的 MASTER_KEY）
+docker compose up -d --build
 ```
 
 ### 6. 桌面端打包（Pake / macOS）
