@@ -62,7 +62,7 @@ if [[ -f "${ICNS_PATH}" ]]; then
   EXTRA_ARGS+=(--icon "${ICNS_PATH}")
 fi
 
-# Patch Pake macOS app menu dropdown ("Pake" -> "${APP_NAME}") during build, then restore cleanly
+# Patch Pake macOS app menu ("Pake" -> "${APP_NAME}" / "About ${APP_NAME}") and remove Help menu during build, then restore cleanly
 PAKE_MENU_RS=""
 PAKE_MENU_BAK=""
 cleanup_pake_patch() {
@@ -91,11 +91,23 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
       );
       src = src.replace(
         "Some(\"Pake\"),",
-        `Some(${JSON.stringify(appName)}),`
+        `Some(${JSON.stringify(`About ${appName}`)}),`
+      );
+      src = src.replace(
+        /let pake_version = env!\("CARGO_PKG_VERSION"\);\r?\n\s*let pake_menu_item_title = format!\("Built with Pake V\{\}", pake_version\);\r?\n/,
+        ""
+      );
+      src = src.replace(
+        /\s*menu\.append\(&help_menu\(app, &pake_menu_item_title\)\?\)\?;\r?\n/,
+        "\n"
+      );
+      src = src.replace(
+        "fn help_menu(",
+        "#[allow(dead_code)]\nfn help_menu("
       );
       fs.writeFileSync(p, src, "utf8");
     '
-    echo "Patched Pake macOS app menu dropdown -> ${APP_NAME}"
+    echo "Patched Pake macOS menu -> app: ${APP_NAME} (About ${APP_NAME}), removed Help menu"
   fi
 fi
 
