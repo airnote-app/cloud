@@ -36,7 +36,7 @@
 
 ```bash
 npm install
-cp .env.example .env
+cp .env.node.example .env
 ```
 
 生成生产环境 32 字节加密主密钥（用于 AES-256-GCM 加密用户 TOTP Secret）：
@@ -119,14 +119,14 @@ docker compose up -d --build
 适合没有 NAS / VPS 的个人与小团队：点击上方按钮，用 Cloudflare 账号授权 GitHub 后，Cloudflare 会在你的 GitHub 账号下**新建一个独立仓库**（不是 Fork），并自动配置 Workers Builds 持续部署。几分钟后即可获得 `https://<名称>.<子域>.workers.dev` 私有 HTTPS 实例，首次访问时在网页上创建首位管理员。
 
 - **运行架构**：前端静态资源由 Workers Static Assets 边缘托管；`/api/*` 进入单个 SQLite Durable Object（全部用户、笔记、FTS5 索引与默认附件都存在其中）；多端实时同步走 WebSocket Hibernation（心跳由边缘自动应答，空闲不计时长）。
-- **构建 / 部署命令**（如需在 Workers Builds 中手动填写）：构建 `npm run build:client`，部署 `npx wrangler deploy`。
+- **构建 / 部署命令**：部署向导会按 `package.json` 自动预填构建命令 `npm run build` 与部署命令 `npm run deploy`，保持默认即可。
 - **免费额度与限制**：Workers Free 计划无需绑卡，每日 10 万次请求，SQLite Durable Objects 存储账号合计 5 GB（2026-12 在未绑卡免费账号实测：单个实例写入 1.3 GB 正常，Durable Object 单次请求的 CPU 预算足以完成 PBKDF2 登录、Argon2 迁移验签与 20 MB 备份加解密）。附件默认分块存入 Durable Object；如需更大附件空间，可开通 R2（免费 10 GB，需绑卡），在 `wrangler.jsonc` 取消 `r2_buckets` 注释并绑定 `UPLOADS`，旧附件仍可正常读取。
-- **主密钥 `MASTER_KEY`（加密 2FA 密钥）**：可选。留空时首次启动自动生成并保存在 Durable Object 中（仅避免明文存储，不隔离整库泄露）；如需自行管理，请在**首次部署时**于 Worker「设置 → 变量和机密」中以 Secret 形式添加 64 位十六进制值，之后**不可更改**，否则实例会拒绝启动并提示恢复原值。
+- **主密钥 `MASTER_KEY`（加密 2FA 密钥）**：部署向导中预填为 `auto`，保持即可——首次启动时自动生成并保存在 Durable Object 中（仅避免明文存储，不隔离整库泄露）。如需自行管理，可在向导中替换为 `openssl rand -hex 32` 生成的 64 位十六进制值；实例首次启动后**不可更改**，否则会拒绝启动并提示恢复原值。
 - **安全差异**：Workers 平台限制 PBKDF2 最多 100,000 次迭代，Cloudflare 实例的密码哈希采用 `PBKDF2-SHA256 (100k)`（Node/Docker 版仍为 Argon2id），两种格式在两端都能验证。
 
 #### 升级（同步上游新版本）
 
-- **一键按钮创建的仓库**：在你的 GitHub 仓库 → **Actions** → **Sync Upstream AirNote Cloud** → **Run workflow**。工作流会把代码镜像为上游最新版本（保留你在 `wrangler.jsonc` 中的 Worker 名称、R2 绑定与变量取值），推送后 Workers Builds 自动重新部署，Durable Object 中的数据完整保留。注意：此方式会覆盖你对代码的自定义修改；若上游新增了 `.github/workflows/` 文件，需要手动复制（GitHub 默认令牌无权推送 workflow 文件）。
+- **一键按钮创建的仓库**：Cloudflare 生成仓库时不会包含 `.github/workflows/`，首次升级前需要一次性添加同步工作流——在你的仓库页面点击 **Add file → Create new file**，文件名填 `.github/workflows/sync-upstream.yml`，内容复制自上游的 [sync-upstream.yml](https://github.com/airnote-app/cloud/blob/main/.github/workflows/sync-upstream.yml)，提交到 `main`。之后每次升级：在你的 GitHub 仓库 → **Actions** → **Sync Upstream AirNote Cloud** → **Run workflow**。工作流会把代码镜像为上游最新版本（保留你在 `wrangler.jsonc` 中的 Worker 名称、R2 绑定与变量取值），推送后 Workers Builds 自动重新部署，Durable Object 中的数据完整保留。注意：此方式会覆盖你对代码的自定义修改；若上游更新了 `.github/workflows/` 下的文件，需要按同样方式手动更新（GitHub 默认令牌无权推送 workflow 文件）。
 - **想自行修改代码**：改用 Fork 路线——Fork 本仓库后在 Cloudflare 控制台「Workers & Pages → 创建 → 导入 Git 仓库」连接 Workers Builds，之后用 GitHub 的 **Sync fork** 升级。
 
 #### 在 NAS / Docker 与 Cloudflare 之间迁移
