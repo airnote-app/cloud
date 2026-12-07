@@ -25,7 +25,7 @@ function parseHexKey(hex: string): Buffer {
 
 /**
  * 解析 Cloudflare 实例的主密钥（用于加密 2FA 密钥）：
- * - 优先使用 env.MASTER_KEY；缺省时自动生成并保存在 _system_meta.auto_master_key；
+ * - 优先使用 env.MASTER_KEY；缺省或为 "auto" 时自动生成并保存在 _system_meta.auto_master_key；
  * - 首次确定密钥时写入指纹 master_key_fingerprint，之后每次启动校验，
  *   防止中途更换/移除 MASTER_KEY 导致已有 2FA 密钥静默无法解密（不一致即 fail-fast）。
  *
@@ -34,7 +34,9 @@ function parseHexKey(hex: string): Buffer {
 export function resolveDoMasterKey(db: SqlDb, envKey: string | undefined): Buffer {
   const storedFingerprint = getSystemMeta(db, 'master_key_fingerprint');
   const autoKeyHex = getSystemMeta(db, 'auto_master_key');
-  const trimmedEnv = envKey?.trim();
+  // 部署向导从 .dev.vars.example 预填 "auto"：与留空等价，表示由实例自动生成主密钥
+  const rawEnv = envKey?.trim();
+  const trimmedEnv = rawEnv && rawEnv.toLowerCase() !== 'auto' ? rawEnv : undefined;
 
   let key: Buffer;
   if (trimmedEnv) {

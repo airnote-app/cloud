@@ -2,6 +2,7 @@ import { env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObje
 import { afterEach, describe, expect, it } from 'vitest';
 import { DoSqliteBlobStorage } from '../../src/server/adapters/cloudflare/do-sqlite-blob';
 import { DoSqliteDb } from '../../src/server/adapters/cloudflare/do-sqlite';
+import { resolveDoMasterKey } from '../../src/server/adapters/cloudflare/do-master-key';
 import { decodeAirNoteArchive } from '../../src/server/security/backup-archive';
 import { NODE_ATTACHMENT_TEXT, NODE_BACKUP_BASE64, NODE_RECOVERY_CODE, NODE_USER } from './fixtures/node-backup.fixture';
 import { ADMIN_PASSWORD, ORIGIN, type Session, api, login, sessionFrom, setupAdmin, statusOf } from './helpers';
@@ -251,6 +252,36 @@ describe('Cloudflare Durable Object runtime (real workerd + SQLite DO)', () => {
     expect(await sql('SELECT id FROM sessions')).toEqual([]);
     const next = await runInDurableObject(stub(), (_i, state) => state.storage.getAlarm());
     expect(next).toBeGreaterThan(Date.now());
+  });
+
+  it('treats MASTER_KEY "auto" (deploy-wizard default) like unset, and pins an explicit key on first use', async () => {
+    await setupAdmin();
+    const result = await runInDurableObject(stub(), (_i, state) => {
+      const db = new DoSqliteDb(state.storage);
+      const autoHex = (db.prepare("SELECT value FROM _system_meta WHERE key = 'auto_master_key'").get() as { value: string }).value;
+      const same = [resolveDoMasterKey(db, 'auto'), resolveDoMasterKey(db, ' AUTO '), resolveDoMasterKey(db, undefined), resolveDoMasterKey(db, '')]
+        .every((k) => k.toString('hex') === autoHex);
+      let mismatch = '';
+      try {
+        resolveDoMasterKey(db, 'ab'.repeat(32));
+      } catch (err) {
+        mismatch = (err as Error).name;
+      }
+      // 全新实例：显式 64 位十六进制在首次启动时被固定
+      db.exec("DELETE FROM _system_meta WHERE key IN ('auto_master_key', 'master_key_fingerprint')");
+      const explicit = resolveDoMasterKey(db, 'cd'.repeat(32)).toString('hex');
+      let revertedToAuto = '';
+      try {
+        resolveDoMasterKey(db, 'auto');
+      } catch (err) {
+        revertedToAuto = (err as Error).message;
+      }
+      return { same, mismatch, explicit, revertedToAuto };
+    });
+    expect(result.same).toBe(true);
+    expect(result.mismatch).toBe('MasterKeyMismatchError');
+    expect(result.explicit).toBe('cd'.repeat(32));
+    expect(result.revertedToAuto).toMatch(/恢复原来的 MASTER_KEY/);
   });
 
   it('fails fast with a clear 503 when the master key fingerprint no longer matches', async () => {

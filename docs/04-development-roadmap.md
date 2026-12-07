@@ -81,7 +81,7 @@ AirNote/
 ├── tsconfig.server.json
 ├── vite.config.ts
 ├── vitest.config.ts
-└── .env.example
+└── .env.node.example
 ```
 
 ---
@@ -111,7 +111,7 @@ AirNote/
 - **功能与隔离测试**：创建两个独立普通账号（A 与 B），自动化测试验证 A 无法通过任何 API 读取/修改/删除/搜索/下载 B 的笔记本、分区、页面与附件；验证管理员后台不存在任何读取他人笔记的路由。
 - **2FA 安全测试**：验证未开 2FA 直接密码登录、开启后必须验码、错误码限流、同码 30 秒内防重放、备用恢复码一次性消费、手机端禁用后无法用旧 Session 访问。
 - **跨端 UI 验证**：在桌面宽屏与手机视口（390×844）实测所有流程，确认无定位撑开、无 iOS 聚焦放大、无真实文案占位符问题。
-- **运维交付**：提供 `npm run build && npm start` 单进程启动脚本、`.env.example` 配置说明与 SQLite 在线热备份命令（`sqlite3 data/airnote.db ".backup ..."`）。
+- **运维交付**：提供 `npm run build && npm start` 单进程启动脚本、`.env.node.example` 配置说明与 SQLite 在线热备份命令（`sqlite3 data/airnote.db ".backup ..."`）。
 
 ---
 

@@ -71,7 +71,7 @@ src/
 ```
 
 - **后端分层与错误处理**：当前保持轻量结构（`routes/` + `db/scoped.ts` + `security/`），无单独 `services/` 目录；业务错误统一使用 `src/server/context.ts` 的 `jsonError(c, status, code, message, details?)`，返回 `{ error: { code, message, details? } }`。
-- **关键环境变量**：主密钥环境变量为 `MASTER_KEY`（64 位 hex，见 `.env.example` 与 `src/server/config.ts`）。
+- **关键环境变量**：主密钥环境变量为 `MASTER_KEY`（64 位 hex；Node / Docker 见 `.env.node.example` 与 `src/server/config.ts`，Cloudflare 见 `.dev.vars.example`）。
 - **变更联动**：修改字段、API 或表结构时，同步更新 `src/shared/`、`src/server/db/client.ts`、对应测试以及 `docs/` 相关章节。
 - **依赖分类**：`dependencies` 只放 Node 服务端运行时（Docker 运行镜像）真正需要的包；前端（Vite 打包）与 Cloudflare Worker（wrangler 打包）只在构建期使用的库一律放 `devDependencies`。Worker 专属代码放在 `src/server/adapters/cloudflare/`（不参与 Node 构建）。Dockerfile 构建阶段会移除 wrangler 与 `@cloudflare/*` 工具链，新增同类工具时请同步更新 Dockerfile。
 
