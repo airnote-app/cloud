@@ -20,7 +20,17 @@ import { TaskList } from '@tiptap/extension-task-list';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { StarterKit } from '@tiptap/starter-kit';
 import { common, createLowlight } from 'lowlight';
-import { Check, Copy, ExternalLink, Pencil, Redo2, Undo2, Unlink, X } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  Pencil,
+  Redo2,
+  RemoveFormatting,
+  Undo2,
+  Unlink,
+  X,
+} from 'lucide-react';
 import type { AttachmentItem } from '@shared/types';
 import { ApiError, attachmentsApi } from '@client/api/client';
 import { Callout } from '@client/components/editor/extensions/callout';
@@ -190,6 +200,7 @@ export function NoteEditor({
   pageIdRef.current = pageId;
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
+  const handleClearFormattingRef = useRef<() => void>(() => {});
   const onFocusChangeRef = useRef(onFocusChange);
   onFocusChangeRef.current = onFocusChange;
 
@@ -310,10 +321,20 @@ export function NoteEditor({
           variant === 'mobile' ? 'text-[16px] min-h-[260px]' : 'text-[15px] min-h-[340px]'
         }`,
       },
-      handleKeyDown: () => {
+      handleKeyDown: (_view, event) => {
         // Any typing/navigation inside editor immediately hides the link popover
         if (linkPopoverRefState.current.open && !linkPopoverRefState.current.editing) {
           closeLinkPopover();
+        }
+        if (
+          (event.metaKey || event.ctrlKey) &&
+          !event.altKey &&
+          !event.shiftKey &&
+          (event.key === '\\' || event.code === 'Backslash')
+        ) {
+          event.preventDefault();
+          handleClearFormattingRef.current();
+          return true;
         }
         return false;
       },
@@ -572,6 +593,48 @@ export function NoteEditor({
     closeLinkPopover();
   }, [editor, onToast, closeLinkPopover]);
 
+  const handleClearFormatting = useCallback(() => {
+    if (!editor || !editor.isEditable) return;
+    closeLinkPopover();
+
+    const { selection } = editor.state;
+    const docBefore = editor.state.doc;
+    const hadStoredMarks = Boolean(
+      editor.state.storedMarks && editor.state.storedMarks.length > 0,
+    );
+
+    const chain = editor.chain().focus();
+    if (selection.empty) {
+      chain.command(({ tr, dispatch }) => {
+        const { $from } = tr.selection;
+        if (dispatch) {
+          if ($from.parent.isTextblock && $from.parent.content.size > 0) {
+            const blockStart = $from.start();
+            const blockEnd = $from.end();
+            for (const markType of Object.values(editor.schema.marks)) {
+              tr.removeMark(blockStart, blockEnd, markType);
+            }
+          }
+          tr.setStoredMarks([]);
+        }
+        return true;
+      });
+    } else {
+      chain.unsetAllMarks().command(({ tr, dispatch }) => {
+        if (dispatch) {
+          tr.setStoredMarks([]);
+        }
+        return true;
+      });
+    }
+
+    chain.clearNodes().run();
+
+    const changed = !editor.state.doc.eq(docBefore) || hadStoredMarks;
+    onToastRef.current(changed ? '✦ 已清除格式' : '当前已是纯文本格式');
+  }, [editor, closeLinkPopover]);
+  handleClearFormattingRef.current = handleClearFormatting;
+
   // Sparkle burst when checking a task checkbox inside TipTap
   const handleCanvasClick = (e: MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement | null;
@@ -666,6 +729,14 @@ export function NoteEditor({
         run: () => editor.chain().focus().setHorizontalRule().run(),
       },
       {
+        id: 'clear-format',
+        label: '清除格式',
+        hint: '⌘\\',
+        icon: 'Tx',
+        keywords: ['clear', 'plain', 'format', 'reset', 'text', '清除', '格式', '纯文本'],
+        run: () => handleClearFormatting(),
+      },
+      {
         id: 'image',
         label: '上传并插入图片',
         hint: 'Image',
@@ -682,7 +753,7 @@ export function NoteEditor({
         run: () => fileInputRef.current?.click(),
       },
     ];
-  }, [editor]);
+  }, [editor, handleClearFormatting]);
 
   const filteredSlashItems = useMemo(() => {
     const q = slashState.query.trim().toLowerCase();
@@ -901,6 +972,17 @@ export function NoteEditor({
               title="荧光高亮"
             >
               高亮
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleClearFormatting}
+              className="p-1.5 rounded-lg cursor-pointer hover:opacity-80 transition-opacity"
+              style={{ color: 'var(--text-secondary)' }}
+              title="清除格式 (⌘\)"
+              aria-label="清除格式"
+            >
+              <RemoveFormatting className="w-3.5 h-3.5" />
             </button>
             <span className="w-px h-4 mx-1" style={{ background: 'var(--border-strong)' }} />
             <button
@@ -1304,6 +1386,18 @@ export function NoteEditor({
               style={toolBtnStyle(editor.isActive('codeBlock'))}
             >
               &lt;/&gt;
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={handleClearFormatting}
+              className="shrink-0 inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold cursor-pointer"
+              style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
+              aria-label="清除格式"
+              title="清除格式"
+            >
+              <RemoveFormatting className="w-3.5 h-3.5" />
+              <span>清格式</span>
             </button>
             <button
               type="button"
