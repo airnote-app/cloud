@@ -51,6 +51,30 @@ flowchart LR
 
 ---
 
+## 2.1 双运行时部署（Node/Docker 与 Cloudflare Durable Objects）
+
+同一套代码同时支持两种运行时，业务路由（`src/server/app.ts` 的 Hono 工厂）完全复用，仅通过 `AppDeps` 注入不同的运行时适配器：
+
+| 能力 | Node / Docker（NAS、VPS） | Cloudflare Workers + SQLite Durable Object |
+| :--- | :--- | :--- |
+| 入口 | `src/server/index.ts` → `node-app.ts`（静态托管 + 本地 `.dmg`） | `src/server/worker.ts`（`/api/*` 转发到单实例 `AirNoteDurableObject`，其余由 Static Assets 边缘托管） |
+| 数据库 | `node:sqlite` WAL（`adapters/db/node-sqlite.ts`） | DO `ctx.storage.sql`（`adapters/cloudflare/do-sqlite.ts`） |
+| 事务 | `BEGIN IMMEDIATE`，嵌套用 SAVEPOINT | `transactionSync()`（禁止裸 BEGIN/SAVEPOINT），嵌套只回滚内层 |
+| Schema | `db/schema.ts` 共享 DDL + `_system_meta.schema_version` 有序迁移 | 同左，在 `blockConcurrencyWhile` 中执行 |
+| 附件 | `data/uploads/<user_id>/`（`LocalFsBlobStorage`） | DO SQLite 1 MiB 分块（`attachment_chunks`），可选 R2（读取回退 DO） |
+| 密码哈希 | Argon2id（兼容验证 PBKDF2 / salted-SHA256） | PBKDF2-SHA256 100k（可选纯 JS argon2 验证 NAS 旧哈希并登录后改存） |
+| 限流存储 | 进程内存 | `rate_limit_buckets` 表（DO 休眠/驱逐后不丢失） |
+| 实时同步 | SSE（`/api/events`） | WebSocket Hibernation（`/api/events/ws`，强制同源 Origin，边缘自动 ping/pong） |
+| 定时清理 | `setInterval` 每小时 | DO Alarm 每小时 |
+| 主密钥 | `MASTER_KEY` 或 `data/.master.key` | `MASTER_KEY` Secret 或自动生成存 `_system_meta`，指纹不一致即拒绝启动 |
+
+**Cloudflare 平台约束（已在代码与测试中覆盖）**：单行/BLOB ≤ 8 MB（页面正文按 UTF-8 字节合计 ≤ 6 MB）、每条查询 ≤ 100 个绑定参数（批量删除按 80 分批）、`LIKE`/`GLOB` 模式 ≤ 50 字节（搜索兜底改用 `instr(lower())`）、PBKDF2 ≤ 100,000 次迭代、Worker 内存 128 MB（`.airnote` 备份超过 `MAX_BACKUP_ATTACHMENT_MB` 自动分卷）。Worker bundle 严禁引入 `node:fs`、运行时 `node:path`、`node:sqlite`、`argon2`、`@hono/node-server`。
+
+**已知安全妥协**：
+- PBKDF2-SHA256 100k 低于 OWASP 推荐的 600k（Workers 平台硬上限），Node 版仍使用 Argon2id。
+- Cloudflare 实例未设置 `MASTER_KEY` 时，自动生成的主密钥与 2FA 密文同存于一个 Durable Object，只能避免明文落盘，不能抵御整库泄露；对安全敏感的部署请在首次部署时以 Secret 设置 `MASTER_KEY`。
+- 若免费版 CPU 预算不足，可设置 `RECOVERY_CODE_HASH=sha256` 让恢复码使用加盐 SHA-256（恢复码为 40 bit 高熵随机串，并受失败锁定保护）。
+
 ## 3. 安全架构与架构决策记录（ADR）
 
 ### ADR-01：正文落盘加密取舍（已定稿：不使用正文落盘加密）

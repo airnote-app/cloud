@@ -112,7 +112,36 @@ server {
 docker compose up -d --build
 ```
 
-### 6. 桌面端打包（Pake / macOS）
+### 6. Cloudflare 一键部署（免服务器 · 免 Docker）
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/airnote-app/cloud)
+
+适合没有 NAS / VPS 的个人与小团队：点击上方按钮，用 Cloudflare 账号授权 GitHub 后，Cloudflare 会在你的 GitHub 账号下**新建一个独立仓库**（不是 Fork），并自动配置 Workers Builds 持续部署。几分钟后即可获得 `https://<名称>.<子域>.workers.dev` 私有 HTTPS 实例，首次访问时在网页上创建首位管理员。
+
+- **运行架构**：前端静态资源由 Workers Static Assets 边缘托管；`/api/*` 进入单个 SQLite Durable Object（全部用户、笔记、FTS5 索引与默认附件都存在其中）；多端实时同步走 WebSocket Hibernation（心跳由边缘自动应答，空闲不计时长）。
+- **构建 / 部署命令**（如需在 Workers Builds 中手动填写）：构建 `npm run build:client`，部署 `npx wrangler deploy`。
+- **免费额度与限制**：Workers Free 计划无需绑卡，每日 10 万次请求，SQLite Durable Objects 存储账号合计 5 GB（单个对象的实际上限以 Cloudflare 官方说明为准）。附件默认分块存入 Durable Object；如需更大附件空间，可开通 R2（免费 10 GB，需绑卡），在 `wrangler.jsonc` 取消 `r2_buckets` 注释并绑定 `UPLOADS`，旧附件仍可正常读取。
+- **主密钥 `MASTER_KEY`（加密 2FA 密钥）**：可选。留空时首次启动自动生成并保存在 Durable Object 中（仅避免明文存储，不隔离整库泄露）；如需自行管理，请在**首次部署时**于 Worker「设置 → 变量和机密」中以 Secret 形式添加 64 位十六进制值，之后**不可更改**，否则实例会拒绝启动并提示恢复原值。
+- **安全差异**：Workers 平台限制 PBKDF2 最多 100,000 次迭代，Cloudflare 实例的密码哈希采用 `PBKDF2-SHA256 (100k)`（Node/Docker 版仍为 Argon2id），两种格式在两端都能验证。
+
+#### 升级（同步上游新版本）
+
+- **一键按钮创建的仓库**：在你的 GitHub 仓库 → **Actions** → **Sync Upstream AirNote Cloud** → **Run workflow**。工作流会把代码镜像为上游最新版本（保留你在 `wrangler.jsonc` 中的 Worker 名称、R2 绑定与变量取值），推送后 Workers Builds 自动重新部署，Durable Object 中的数据完整保留。注意：此方式会覆盖你对代码的自定义修改；若上游新增了 `.github/workflows/` 文件，需要手动复制（GitHub 默认令牌无权推送 workflow 文件）。
+- **想自行修改代码**：改用 Fork 路线——Fork 本仓库后在 Cloudflare 控制台「Workers & Pages → 创建 → 导入 Git 仓库」连接 Workers Builds，之后用 GitHub 的 **Sync fork** 升级。
+
+#### 在 NAS / Docker 与 Cloudflare 之间迁移
+
+在「设置 → 导入/导出」中导出 `.airnote` 备份，再到目标实例导入即可，原密码、2FA 与恢复码在两端均可继续使用（NAS 的 Argon2 密码在 Cloudflare 首次登录成功后会自动改存为 PBKDF2）。Cloudflare 实例的附件总量超过单包上限（默认 30 MB）时会自动**分卷导出**（第 1 卷为数据、其余为附件）；从 NAS 迁往 Cloudflare 前，请在 NAS 上点击「分卷导出」。导入时一次性选中全部分卷文件即可。
+
+本地调试 Cloudflare 版本：
+
+```bash
+npm run dev:cf       # 构建前端并以 wrangler dev 本地运行（本地 Durable Object 模拟）
+npm run test:cf      # 在真实 workerd + SQLite Durable Object 中运行测试
+npm run deploy:cf    # 使用本机 wrangler 登录直接部署
+```
+
+### 7. 桌面端打包（Pake / macOS）
 
 可使用 [deploy/build-desktop-pake.sh](./deploy/build-desktop-pake.sh) 基于 [Pake](https://github.com/tw93/pake)（Tauri 2）将部署好的 AirNote 实例封装为轻量 macOS 桌面应用（`AirNote Cloud.app`，Bundle ID `com.airnote.cloud.desktop`，可与单机版 `AirNote Personal.app` 同机共存不覆盖）：
 
@@ -155,7 +184,8 @@ sqlite3 data/airnote.db ".backup 'data/backups/airnote-$(date +%Y%m%d-%H%M%S).db
 ## 测试与质量校验
 
 ```bash
-npm run typecheck   # TypeScript 全仓严格类型检查
-npm test            # 运行全部认证、2FA、隔离、FTS5 与附件自动化测试
+npm run typecheck   # TypeScript 严格类型检查（Node 与 Cloudflare Worker 两套配置）
+npm test            # 运行全部认证、2FA、隔离、FTS5、附件与跨运行时适配器自动化测试
+npm run test:cf     # 在真实 workerd + SQLite Durable Object 中运行 Cloudflare 测试（需先 npm run build:client）
 npm run build       # 验证生产态前后端打包构建
 ```
