@@ -6,8 +6,14 @@ import { hashToken } from '../security/crypto.js';
 
 export const SESSION_COOKIE_NAME = 'airnote_session';
 
-export function extractClientIp(c: Context, trustProxy: boolean): string {
+export function extractClientIp(c: Context, trustProxy: boolean, trustCloudflare = false): string {
   if (trustProxy) {
+    if (trustCloudflare) {
+      // 仅在 Cloudflare Workers 或显式开启 TRUST_CLOUDFLARE 时信任 cf-connecting-ip，
+      // 避免普通 Nginx / NAS 反代透传客户端伪造的该头绕过 IP 限流
+      const cfIp = c.req.header('cf-connecting-ip')?.trim();
+      if (cfIp) return cfIp;
+    }
     const xff = c.req.header('x-forwarded-for');
     if (xff) {
       const first = xff.split(',')[0]?.trim();
@@ -55,7 +61,7 @@ export function clearSessionCookie(c: Context, config: AppConfig): void {
 
 export function createSecurityHeadersMiddleware(deps: AppDeps): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
-    c.set('clientIp', extractClientIp(c, deps.config.trustProxy));
+    c.set('clientIp', extractClientIp(c, deps.config.trustProxy, Boolean(deps.config.trustCloudflare)));
     await next();
     c.header('X-Content-Type-Options', 'nosniff');
     c.header('X-Frame-Options', 'DENY');

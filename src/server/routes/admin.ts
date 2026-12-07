@@ -1,5 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Hono } from 'hono';
 import type { AuditLogItem } from '../../shared/types.js';
 import {
@@ -8,17 +6,25 @@ import {
   adminUpdateStatusSchema,
   auditLogsQuerySchema,
 } from '../../shared/validators.js';
+import { buildStoragePath, storagePathOwner } from '../adapters/storage/types.js';
 import { type AppDeps, type AppEnv, type UserRow, jsonError, mapUserRow } from '../context.js';
+import { seedWelcomeWorkspaceForUser } from '../db/welcome-seed.js';
 import { requireAdmin } from '../middleware/admin.js';
 import { clearSessionCookie, createRequireAuth } from '../middleware/auth.js';
 import { writeAuditLog } from '../security/audit.js';
+import {
+  BACKUP_VOLUMES_REQUIRED,
+  planAttachmentVolumes,
+  resolveVolumeLimit,
+  volumeSetId,
+} from '../security/backup-volumes.js';
 import {
   type AirNoteArchivePayload,
   decodeAirNoteArchive,
   encodeAirNoteArchive,
 } from '../security/backup-archive.js';
 import { decryptSecret, encryptSecret, generateId } from '../security/crypto.js';
-import { generateTemporaryPassword, hashPassword } from '../security/password.js';
+import { generateTemporaryPassword } from '../security/password.js';
 import { matchRecoveryCode, verifyTotpCode } from '../security/totp.js';
 
 interface AuditJoinRow {
@@ -81,18 +87,22 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
     }
 
     const temporaryPassword = generateTemporaryPassword(16);
-    const passwordHash = await hashPassword(temporaryPassword);
+    const passwordHash = await deps.passwordHasher.hash(temporaryPassword);
     const id = generateId();
     const now = Date.now();
 
-    deps.db
-      .prepare(
-        `INSERT INTO users (
-           id, username, display_name, password_hash, role, status,
-           totp_enabled, must_change_password, created_at
-         ) VALUES (?, ?, ?, ?, ?, 'active', 0, 1, ?)`,
-      )
-      .run(id, username, displayName, passwordHash, role, now);
+    deps.db.transaction(() => {
+      deps.db
+        .prepare(
+          `INSERT INTO users (
+             id, username, display_name, password_hash, role, status,
+             totp_enabled, must_change_password, created_at
+           ) VALUES (?, ?, ?, ?, ?, 'active', 0, 1, ?)`,
+        )
+        .run(id, username, displayName, passwordHash, role, now);
+
+      seedWelcomeWorkspaceForUser(deps.db, id, role, now);
+    });
 
     const admin = c.get('user');
     writeAuditLog(deps.db, {
@@ -133,19 +143,14 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 404, 'USER_NOT_FOUND', '目标成员不存在');
     }
 
-    deps.db.exec('BEGIN');
-    try {
+    deps.db.transaction(() => {
       deps.db.prepare('UPDATE users SET status = ? WHERE id = ?').run(parsed.data.status, targetId);
       if (parsed.data.status === 'disabled') {
         // Immediately revoke all active sessions and pending login challenges
         deps.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
         deps.db.prepare('DELETE FROM auth_challenges WHERE user_id = ?').run(targetId);
       }
-      deps.db.exec('COMMIT');
-    } catch (err) {
-      deps.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     if (parsed.data.status === 'disabled') {
       deps.eventHub?.disconnectUser(targetId);
@@ -175,20 +180,15 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
     }
 
     const temporaryPassword = generateTemporaryPassword(16);
-    const passwordHash = await hashPassword(temporaryPassword);
+    const passwordHash = await deps.passwordHasher.hash(temporaryPassword);
 
-    deps.db.exec('BEGIN');
-    try {
+    deps.db.transaction(() => {
       deps.db
         .prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?')
         .run(passwordHash, targetId);
       deps.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
       deps.db.prepare('DELETE FROM auth_challenges WHERE user_id = ?').run(targetId);
-      deps.db.exec('COMMIT');
-    } catch (err) {
-      deps.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     deps.eventHub?.disconnectUser(targetId);
 
@@ -213,8 +213,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 404, 'USER_NOT_FOUND', '目标成员不存在');
     }
 
-    deps.db.exec('BEGIN');
-    try {
+    deps.db.transaction(() => {
       deps.db
         .prepare(
           'UPDATE users SET totp_enabled = 0, totp_secret_enc = NULL, totp_last_step = NULL WHERE id = ?',
@@ -222,11 +221,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
         .run(targetId);
       deps.db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(targetId);
       deps.db.prepare('DELETE FROM auth_challenges WHERE user_id = ?').run(targetId);
-      deps.db.exec('COMMIT');
-    } catch (err) {
-      deps.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     const admin = c.get('user');
     writeAuditLog(deps.db, {
@@ -257,30 +252,17 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 404, 'USER_NOT_FOUND', '目标成员不存在');
     }
 
-    deps.db.exec('BEGIN');
-    try {
+    deps.db.transaction(() => {
       // Remove FTS5 entries explicitly (virtual table does not participate in FK cascade)
       deps.db.prepare('DELETE FROM pages_fts WHERE user_id = ?').run(targetId);
       // Cascades to sessions, recovery_codes, auth_challenges, notebooks, sections, pages, attachments
       deps.db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
-      deps.db.exec('COMMIT');
-    } catch (err) {
-      deps.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     deps.eventHub?.disconnectUser(targetId);
 
-    // Remove user's isolated upload directory on disk
-    const uploadsRoot = path.resolve(deps.config.uploadsDir);
-    const userUploadDir = path.resolve(uploadsRoot, path.basename(targetId));
-    if (userUploadDir.startsWith(`${uploadsRoot}${path.sep}`) && fs.existsSync(userUploadDir)) {
-      try {
-        fs.rmSync(userUploadDir, { recursive: true, force: true });
-      } catch {
-        // ignore fs cleanup error
-      }
-    }
+    // Remove user's isolated attachment blobs
+    await deps.storage.deleteUserAll(targetId);
 
     writeAuditLog(deps.db, {
       actorId: admin.id,
@@ -295,7 +277,6 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
   // GET /api/admin/data/export — 导出全量应用专用备份文件 (.airnote)
   router.get('/data/export', async (c) => {
     const admin = c.get('user');
-    const uploadsRoot = path.resolve(deps.config.uploadsDir);
 
     const rawUsers = deps.db.prepare('SELECT * FROM users ORDER BY created_at ASC').all() as unknown as UserRow[];
     const users = rawUsers.map((u) => {
@@ -342,53 +323,113 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       .prepare('SELECT * FROM audit_logs ORDER BY created_at ASC')
       .all() as unknown as AirNoteArchivePayload['tables']['audit_logs'];
 
-    const files: AirNoteArchivePayload['files'] = [];
-    for (const att of attachments) {
-      const fullPath = path.resolve(uploadsRoot, att.storage_path);
-      if (fullPath.startsWith(`${uploadsRoot}${path.sep}`) && fs.existsSync(fullPath)) {
+    const readFiles = async (
+      list: typeof attachments,
+      withAttachmentId: boolean,
+    ): Promise<AirNoteArchivePayload['files']> => {
+      const out: AirNoteArchivePayload['files'] = [];
+      for (const att of list) {
         try {
-          const data = fs.readFileSync(fullPath);
-          files.push({
-            storagePath: att.storage_path,
-            dataBase64: data.toString('base64'),
-          });
+          const data = await deps.storage.get(att.user_id, att.storage_path);
+          if (data) {
+            out.push({
+              storagePath: att.storage_path,
+              dataBase64: Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString('base64'),
+              ...(withAttachmentId ? { attachmentId: att.id } : {}),
+            });
+          }
         } catch {
           // skip unreadable file
         }
       }
+      return out;
+    };
+
+    // 分卷导出：附件总量超过单包上限时（Cloudflare 默认 30 MB，避免 128 MB 内存 OOM），
+    // 第 1 卷只含数据表，第 2..N 卷按体积切分附件，保证任意体积的实例都能完整迁出。
+    const volumeLimit = resolveVolumeLimit(c.req.query('splitMb'), deps.config.maxBackupAttachmentBytes);
+    const totalAttachmentBytes = attachments.reduce((sum, a) => sum + a.size_bytes, 0);
+    const volumeParam = c.req.query('volume');
+    let volume: AirNoteArchivePayload['volume'];
+    let tables: AirNoteArchivePayload['tables'] = {
+      users,
+      recovery_codes: recoveryCodes,
+      notebooks,
+      sections,
+      pages,
+      attachments,
+      audit_logs: auditLogs,
+    };
+    let files: AirNoteArchivePayload['files'];
+
+    if (volumeLimit !== null && totalAttachmentBytes > volumeLimit) {
+      const batches = planAttachmentVolumes(attachments, volumeLimit);
+      const total = batches.length + 1;
+      const setId = volumeSetId(attachments.map((a) => a.id));
+      if (!volumeParam) {
+        return jsonError(
+          c,
+          409,
+          BACKUP_VOLUMES_REQUIRED,
+          `附件总量约 ${(totalAttachmentBytes / 1024 / 1024).toFixed(1)} MB，超过单个备份包上限，将分为 ${total} 卷导出`,
+          { totalVolumes: total, totalAttachmentBytes, volumeLimitBytes: volumeLimit },
+        );
+      }
+      const index = Number(volumeParam);
+      if (!Number.isInteger(index) || index < 1 || index > total) {
+        return jsonError(c, 400, 'VALIDATION_ERROR', `分卷序号无效（共 ${total} 卷）`);
+      }
+      if (index === 1) {
+        volume = { index, total, kind: 'data', setId };
+        files = [];
+      } else {
+        volume = { index, total, kind: 'files', setId };
+        tables = {
+          users: [],
+          recovery_codes: [],
+          notebooks: [],
+          sections: [],
+          pages: [],
+          attachments: [],
+          audit_logs: [],
+        };
+        files = await readFiles(batches[index - 2], true);
+      }
+    } else {
+      files = await readFiles(attachments, false);
     }
 
     const payload: AirNoteArchivePayload = {
       format: 'airnote-archive',
       version: 1,
       exportedAt: Date.now(),
-      tables: {
-        users,
-        recovery_codes: recoveryCodes,
-        notebooks,
-        sections,
-        pages,
-        attachments,
-        audit_logs: auditLogs,
-      },
+      tables,
       files,
+      ...(volume ? { volume } : {}),
     };
 
     const archiveBuf = encodeAirNoteArchive(payload);
 
-    writeAuditLog(deps.db, {
-      actorId: admin.id,
-      action: 'admin_export_data',
-      targetInfo: `users=${users.length} pages=${pages.length} files=${files.length}`,
-      ipAddress: c.get('clientIp'),
-    });
+    if (!volume || volume.index === 1) {
+      writeAuditLog(deps.db, {
+        actorId: admin.id,
+        action: 'admin_export_data',
+        targetInfo: volume
+          ? `users=${users.length} pages=${pages.length} volumes=${volume.total}`
+          : `users=${users.length} pages=${pages.length} files=${files.length}`,
+        ipAddress: c.get('clientIp'),
+      });
+    }
 
     const stamp = new Date()
       .toISOString()
       .replace(/[-:]/g, '')
       .replace('T', '-')
       .slice(0, 15);
-    const filename = `airnote-backup-${stamp}.airnote`;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const filename = volume
+      ? `airnote-backup-${stamp}-${volume.setId.slice(0, 6)}-part${pad(volume.index)}of${pad(volume.total)}.airnote`
+      : `airnote-backup-${stamp}.airnote`;
 
     return new Response(new Uint8Array(archiveBuf), {
       status: 200,
@@ -437,18 +478,52 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       );
     }
 
-    const uploadsRoot = path.resolve(deps.config.uploadsDir);
-    fs.mkdirSync(uploadsRoot, { recursive: true });
-
-    const safeWriteFile = (relPath: string, dataBase64: string) => {
-      const normalizedRel = relPath.replace(/\\/g, '/').replace(/^\/+/, '');
-      const segments = normalizedRel.split('/').filter(Boolean);
-      if (segments.length < 2 || segments.some((s) => s === '.' || s === '..')) return;
-      const targetPath = path.resolve(uploadsRoot, ...segments);
-      if (!targetPath.startsWith(`${uploadsRoot}${path.sep}`)) return;
-      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-      fs.writeFileSync(targetPath, Buffer.from(dataBase64, 'base64'));
+    const safeWriteFile = async (relPath: string, dataBase64: string) => {
+      const owner = storagePathOwner(relPath);
+      if (!owner) return;
+      try {
+        await deps.storage.put(owner, relPath, new Uint8Array(Buffer.from(dataBase64, 'base64')));
+      } catch {
+        // skip invalid path / write failure
+      }
     };
+
+    // 附件分卷（kind=files）：只为目标实例中已存在、且二进制缺失的附件补写数据，
+    // 不覆盖已有附件、不修改任何数据表，因此无需 2FA，可在数据卷导入后依次上传。
+    if (archive.volume?.kind === 'files') {
+      let written = 0;
+      let skipped = 0;
+      for (const f of archive.files) {
+        const row = f.attachmentId
+          ? (deps.db
+              .prepare('SELECT user_id, storage_path FROM attachments WHERE id = ?')
+              .get(f.attachmentId) as { user_id: string; storage_path: string } | undefined)
+          : undefined;
+        if (!row || (await deps.storage.get(row.user_id, row.storage_path))) {
+          skipped += 1;
+          continue;
+        }
+        try {
+          await deps.storage.put(row.user_id, row.storage_path, new Uint8Array(Buffer.from(f.dataBase64, 'base64')));
+          written += 1;
+        } catch {
+          skipped += 1;
+        }
+      }
+      writeAuditLog(deps.db, {
+        actorId: admin.id,
+        action: 'admin_import_attachments',
+        targetInfo: `volume=${archive.volume.index}/${archive.volume.total} written=${written} skipped=${skipped}`,
+        ipAddress: c.get('clientIp'),
+      });
+      return c.json({
+        ok: true,
+        mode: 'attachments',
+        requiresRelogin: false,
+        stats: { users: 0, notebooks: 0, sections: 0, pages: 0, attachments: written },
+        volume: { index: archive.volume.index, total: archive.volume.total, kind: 'files' },
+      });
+    }
 
     if (modeRaw === 'overwrite') {
       // 覆盖导入属于高危初始化操作，必须校验当前管理员 2FA
@@ -492,7 +567,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
         const candidates = deps.db
           .prepare('SELECT id, code_hash FROM recovery_codes WHERE user_id = ? AND used_at IS NULL')
           .all(admin.id) as unknown as Array<{ id: string; code_hash: string }>;
-        const matchedId = await matchRecoveryCode(totpCode, candidates);
+        const matchedId = await matchRecoveryCode(deps.passwordHasher, totpCode, candidates);
         if (!matchedId) {
           writeAuditLog(deps.db, {
             actorId: admin.id,
@@ -532,11 +607,10 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
         }
       }
 
-      const newAdminPasswordHash = await hashPassword(newAdminPassword);
+      const newAdminPasswordHash = await deps.passwordHasher.hash(newAdminPassword);
       const now = Date.now();
 
-      deps.db.exec('BEGIN');
-      try {
+      deps.db.transaction(() => {
         // Clear all existing data
         deps.db.exec('DELETE FROM pages_fts');
         deps.db.exec('DELETE FROM attachments');
@@ -728,22 +802,15 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
           ipAddress: c.get('clientIp'),
         });
 
-        deps.db.exec('COMMIT');
-      } catch (err) {
-        deps.db.exec('ROLLBACK');
-        throw err;
-      }
+      });
 
-      // Replace uploads on disk
-      try {
-        for (const entry of fs.readdirSync(uploadsRoot)) {
-          fs.rmSync(path.join(uploadsRoot, entry), { recursive: true, force: true });
-        }
-      } catch {
-        // ignore cleanup error
-      }
+      // Disconnect all active realtime connections since all sessions were wiped
+      deps.eventHub?.disconnectAll?.();
+
+      // Replace attachment blobs
+      await deps.storage.clearAll();
       for (const f of archive.files) {
-        safeWriteFile(f.storagePath, f.dataBase64);
+        await safeWriteFile(f.storagePath, f.dataBase64);
       }
 
       clearSessionCookie(c, deps.config);
@@ -751,6 +818,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       return c.json({
         ok: true,
         mode: 'overwrite',
+        ...(archive.volume ? { volume: { index: archive.volume.index, total: archive.volume.total, kind: archive.volume.kind } } : {}),
         requiresRelogin: true,
         stats: {
           users: archive.tables.users.length,
@@ -777,8 +845,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
     let importedAttachments = 0;
     const filesToWrite: Array<{ storagePath: string; dataBase64: string }> = [];
 
-    deps.db.exec('BEGIN');
-    try {
+    deps.db.transaction(() => {
       const insertUser = deps.db.prepare(
         `INSERT OR IGNORE INTO users (
            id, username, display_name, password_hash, role, status,
@@ -934,8 +1001,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
         if (!mappedUserId) continue;
         const pageExists = deps.db.prepare('SELECT id FROM pages WHERE id = ?').get(att.page_id);
         if (!pageExists) continue;
-        const fileName = path.basename(att.storage_path);
-        const mappedStoragePath = `${path.basename(mappedUserId)}/${fileName}`;
+        const mappedStoragePath = buildStoragePath(mappedUserId, att.storage_path);
         const res = insertAtt.run(
           att.id,
           mappedUserId,
@@ -961,20 +1027,16 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
         targetInfo: `users=${importedUsers} notebooks=${importedNotebooks} sections=${importedSections} pages=${importedPages}`,
         ipAddress: c.get('clientIp'),
       });
-
-      deps.db.exec('COMMIT');
-    } catch (err) {
-      deps.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     for (const f of filesToWrite) {
-      safeWriteFile(f.storagePath, f.dataBase64);
+      await safeWriteFile(f.storagePath, f.dataBase64);
     }
 
     return c.json({
       ok: true,
       mode: 'merge',
+      ...(archive.volume ? { volume: { index: archive.volume.index, total: archive.volume.total, kind: archive.volume.kind } } : {}),
       requiresRelogin: false,
       stats: {
         users: importedUsers,

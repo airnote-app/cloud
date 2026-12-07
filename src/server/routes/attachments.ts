@@ -1,11 +1,11 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { type Context, Hono } from 'hono';
 import type { AttachmentItem } from '../../shared/types.js';
 import { type AppDeps, type AppEnv, emitWorkspaceEvent, jsonError } from '../context.js';
-import { createScopedDb, ensureUserUploadDir } from '../db/scoped.js';
+import { buildStoragePath } from '../adapters/storage/types.js';
+import { createScopedDb } from '../db/scoped.js';
 import { createRequireAuth } from '../middleware/auth.js';
 import { generateId } from '../security/crypto.js';
+import { basenameLite, extnameLite } from '../util/path-lite.js';
 
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024; // 20 MB per file
 
@@ -29,12 +29,12 @@ interface AttachmentRow {
 }
 
 function sanitizeFilename(raw: string): string {
-  const base = path.basename(raw || 'attachment').replace(/[\r\n"\\]/g, '_').trim();
+  const base = basenameLite(raw || 'attachment').replace(/[\r\n"\\]/g, '_').trim();
   return base.slice(0, 180) || 'attachment';
 }
 
 function safeExtension(filename: string, mimeType: string): string {
-  const ext = path.extname(filename).toLowerCase();
+  const ext = extnameLite(filename).toLowerCase();
   if (/^\.[a-z0-9]{1,10}$/.test(ext)) return ext;
   const mimeMap: Record<string, string> = {
     'image/png': '.png',
@@ -76,7 +76,7 @@ function buildContentDisposition(inline: boolean, filename: string): string {
 
 /**
  * 隔离附件路由：
- * - 物理分目录存储于 data/uploads/<user_id>/<uuid><ext>
+ * - 二进制经 deps.storage（BlobStorage）按 <user_id>/<uuid><ext> 隔离存储（Node 本地磁盘 / DO SQLite 分块 / R2）
  * - 严禁公开静态暴露，下载/预览均强校验 attachment.user_id === session.userId
  * - 非安全光栅图片（如 SVG/HTML/PDF/文档）一律强制 Content-Disposition: attachment 防止 XSS
  */
@@ -86,7 +86,7 @@ export function createAttachmentRoutes(deps: AppDeps): Hono<AppEnv> {
 
   router.use('*', requireAuth);
 
-  const serveAttachment = (c: Context<AppEnv>) => {
+  const serveAttachment = async (c: Context<AppEnv>) => {
     const userId = c.get('user').id;
     const attachmentId = c.req.param('id');
     if (!attachmentId) {
@@ -100,13 +100,11 @@ export function createAttachmentRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 404, 'NOT_FOUND', '附件不存在');
     }
 
-    const userDir = path.resolve(deps.config.uploadsDir, path.basename(userId));
-    const resolvedPath = path.resolve(deps.config.uploadsDir, row.storage_path);
-    if (!resolvedPath.startsWith(`${userDir}${path.sep}`) || !fs.existsSync(resolvedPath)) {
+    const fileBytes = await deps.storage.get(userId, row.storage_path);
+    if (!fileBytes) {
       return jsonError(c, 404, 'FILE_MISSING', '附件文件不存在');
     }
 
-    const fileBytes = fs.readFileSync(resolvedPath);
     const forceDownload = c.req.query('download') === '1';
     const canInline = !forceDownload && INLINE_SAFE_IMAGE_MIMES.has(row.mime_type);
     const disposition = buildContentDisposition(canInline, row.filename);
@@ -128,7 +126,7 @@ export function createAttachmentRoutes(deps: AppDeps): Hono<AppEnv> {
   router.get('/:id/:filename', serveAttachment);
 
   // DELETE /api/attachments/:id
-  router.delete('/:id', (c) => {
+  router.delete('/:id', async (c) => {
     const userId = c.get('user').id;
     const attachmentId = c.req.param('id');
     const row = deps.db
@@ -143,39 +141,13 @@ export function createAttachmentRoutes(deps: AppDeps): Hono<AppEnv> {
       .prepare('DELETE FROM attachments WHERE id = ? AND user_id = ?')
       .run(attachmentId, userId);
 
-    const userDir = path.resolve(deps.config.uploadsDir, path.basename(userId));
-    const resolvedPath = path.resolve(deps.config.uploadsDir, row.storage_path);
-    if (resolvedPath.startsWith(`${userDir}${path.sep}`) && fs.existsSync(resolvedPath)) {
-      try {
-        fs.unlinkSync(resolvedPath);
-      } catch {
-        // Ignore filesystem race if already removed
-      }
-    }
+    await deps.storage.delete(userId, row.storage_path);
 
     emitWorkspaceEvent(deps, c, 'attachment.changed', { pageId: row.page_id });
     return c.json({ ok: true });
   });
 
   return router;
-}
-
-export function unlinkUserAttachmentFiles(
-  uploadsDir: string,
-  userId: string,
-  storagePaths: string[],
-): void {
-  const userDir = path.resolve(uploadsDir, path.basename(userId));
-  for (const rel of storagePaths) {
-    const full = path.resolve(uploadsDir, rel);
-    if (full.startsWith(`${userDir}${path.sep}`) && fs.existsSync(full)) {
-      try {
-        fs.unlinkSync(full);
-      } catch {
-        // Ignore filesystem race if already removed
-      }
-    }
-  }
 }
 
 export function attachPageAttachmentRoutes(router: Hono<AppEnv>, deps: AppDeps): void {
@@ -228,14 +200,10 @@ export function attachPageAttachmentRoutes(router: Hono<AppEnv>, deps: AppDeps):
     const filename = sanitizeFilename(fileEntry.name);
     const mimeType = (fileEntry.type || 'application/octet-stream').toLowerCase();
     const ext = safeExtension(filename, mimeType);
-    const safeUserId = path.basename(userId);
-    const userUploadDir = ensureUserUploadDir(deps.config.uploadsDir, safeUserId);
-    const diskFilename = `${id}${ext}`;
-    const fullDiskPath = path.join(userUploadDir, diskFilename);
-    const relativeStoragePath = path.join(safeUserId, diskFilename);
+    const relativeStoragePath = buildStoragePath(userId, `${id}${ext}`);
 
-    const bytes = Buffer.from(await fileEntry.arrayBuffer());
-    fs.writeFileSync(fullDiskPath, bytes, { mode: 0o600 });
+    const bytes = new Uint8Array(await fileEntry.arrayBuffer());
+    await deps.storage.put(userId, relativeStoragePath, bytes);
 
     const now = Date.now();
     deps.db

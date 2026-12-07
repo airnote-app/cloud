@@ -4,6 +4,7 @@ import {
   type NotebookItem,
   type PageDetail,
   type PageSummary,
+  type RealtimeTransport,
   type SectionItem,
   type WorkspaceEvent,
 } from '@shared/types';
@@ -52,7 +53,15 @@ interface PendingDraft {
   contentText: string;
 }
 
-export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
+const WS_HEARTBEAT_MS = 25_000;
+const WS_POLL_FALLBACK_MS = 30_000;
+const WS_MAX_FAILURES_BEFORE_POLLING = 4;
+
+export function useWorkspace(
+  enabled: boolean,
+  onToast: (msg: string) => void,
+  realtimeTransport: RealtimeTransport = 'sse',
+) {
   const [loading, setLoading] = useState(true);
   const [notebooks, setNotebooks] = useState<NotebookItem[]>([]);
   const [allSections, setAllSections] = useState<SectionItem[]>([]);
@@ -1129,33 +1138,36 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
     }
   }, [flushPendingSave, onToast]);
 
-  // Subscribe to server SSE stream & catch up on reconnect / visibility restore
+  // Subscribe to realtime events (SSE on Node/Docker, WebSocket Hibernation on Cloudflare)
+  // & catch up on reconnect / visibility restore
   useEffect(() => {
-    if (!enabled || typeof EventSource === 'undefined') return;
+    if (!enabled) return;
 
     const myClientId = getClientId();
     let hasConnectedOnce = false;
     let needsCatchUp = false;
+    let disposed = false;
 
-    const es = new EventSource(eventsApi.getStreamUrl(), { withCredentials: true });
+    const catchUp = () => {
+      scheduleSidebarRefresh();
+      void checkActivePageRemoteUpdate();
+    };
 
     const onConnected = () => {
       if (hasConnectedOnce && needsCatchUp) {
         needsCatchUp = false;
-        scheduleSidebarRefresh();
-        void checkActivePageRemoteUpdate();
+        catchUp();
       }
       hasConnectedOnce = true;
     };
 
-    const onWorkspaceEvent = (msg: MessageEvent) => {
-      let event: WorkspaceEvent;
-      try {
-        event = JSON.parse(String(msg.data)) as WorkspaceEvent;
-      } catch {
-        return;
+    const onDisconnected = () => {
+      if (hasConnectedOnce) {
+        needsCatchUp = true;
       }
+    };
 
+    const handleWorkspaceEvent = (event: WorkspaceEvent) => {
       if (event.sourceClientId && event.sourceClientId === myClientId) {
         return;
       }
@@ -1185,21 +1197,130 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
           scheduleSidebarRefresh();
           break;
         case 'workspace.reload':
-          scheduleSidebarRefresh();
-          void checkActivePageRemoteUpdate();
+          catchUp();
           break;
       }
     };
 
-    const onError = () => {
-      if (hasConnectedOnce) {
-        needsCatchUp = true;
-      }
-    };
+    const cleanups: Array<() => void> = [];
 
-    es.addEventListener('connected', onConnected);
-    es.addEventListener('workspace', onWorkspaceEvent);
-    es.addEventListener('error', onError);
+    if (realtimeTransport === 'ws' && typeof WebSocket !== 'undefined') {
+      // Cloudflare: WebSocket Hibernation。'ping' 由边缘自动答复 'pong'，不唤醒 DO。
+      let ws: WebSocket | null = null;
+      let heartbeatTimer: number | null = null;
+      let reconnectTimer: number | null = null;
+      let pollTimer: number | null = null;
+      let failedAttempts = 0;
+
+      const stopHeartbeat = () => {
+        if (heartbeatTimer !== null) {
+          window.clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
+        }
+      };
+
+      const startPollingFallback = () => {
+        // 连续握手失败（如企业代理拦截 WebSocket）：降级为轻量轮询，绝不在 DO 侧回退 SSE
+        if (pollTimer !== null) return;
+        pollTimer = window.setInterval(() => {
+          if (document.visibilityState === 'visible') catchUp();
+        }, WS_POLL_FALLBACK_MS);
+      };
+
+      const scheduleReconnect = () => {
+        if (disposed || reconnectTimer !== null) return;
+        failedAttempts += 1;
+        if (failedAttempts >= WS_MAX_FAILURES_BEFORE_POLLING) startPollingFallback();
+        const delay = Math.min(30_000, 1_000 * 2 ** Math.min(failedAttempts, 5)) + Math.random() * 500;
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          connect();
+        }, delay);
+      };
+
+      const connect = () => {
+        if (disposed) return;
+        let opened = false;
+        const socket = new WebSocket(eventsApi.getWsUrl());
+        ws = socket;
+
+        socket.addEventListener('open', () => {
+          opened = true;
+          stopHeartbeat();
+          heartbeatTimer = window.setInterval(() => {
+            if (socket.readyState === WebSocket.OPEN) socket.send('ping');
+          }, WS_HEARTBEAT_MS);
+        });
+
+        socket.addEventListener('message', (msg: MessageEvent) => {
+          if (typeof msg.data !== 'string' || msg.data === 'pong') return;
+          let payload: { kind?: string; event?: WorkspaceEvent };
+          try {
+            payload = JSON.parse(msg.data) as typeof payload;
+          } catch {
+            return;
+          }
+          if (payload.kind === 'connected') {
+            failedAttempts = 0;
+            if (pollTimer !== null) {
+              window.clearInterval(pollTimer);
+              pollTimer = null;
+            }
+            onConnected();
+          } else if (payload.kind === 'workspace' && payload.event) {
+            handleWorkspaceEvent(payload.event);
+          }
+        });
+
+        socket.addEventListener('close', (evt: CloseEvent) => {
+          stopHeartbeat();
+          if (ws === socket) ws = null;
+          if (disposed) return;
+          onDisconnected();
+          // 4001 会话已吊销 / 4003 账号停用：不再重连，交由下一次 API 401 处理登出
+          if (evt.code === 4001 || evt.code === 4003) return;
+          if (!opened) {
+            scheduleReconnect();
+          } else {
+            failedAttempts = 0;
+            scheduleReconnect();
+          }
+        });
+      };
+
+      connect();
+      cleanups.push(() => {
+        stopHeartbeat();
+        if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+        if (pollTimer !== null) window.clearInterval(pollTimer);
+        ws?.close(1000, 'client closed');
+        ws = null;
+      });
+    } else if (typeof EventSource !== 'undefined') {
+      const es = new EventSource(eventsApi.getStreamUrl(), { withCredentials: true });
+
+      const onWorkspaceEvent = (msg: MessageEvent) => {
+        let event: WorkspaceEvent;
+        try {
+          event = JSON.parse(String(msg.data)) as WorkspaceEvent;
+        } catch {
+          return;
+        }
+        handleWorkspaceEvent(event);
+      };
+
+      es.addEventListener('connected', onConnected);
+      es.addEventListener('workspace', onWorkspaceEvent);
+      es.addEventListener('error', onDisconnected);
+      cleanups.push(() => {
+        es.removeEventListener('connected', onConnected);
+        es.removeEventListener('workspace', onWorkspaceEvent);
+        es.removeEventListener('error', onDisconnected);
+        es.close();
+      });
+    } else {
+      return;
+    }
 
     let wasHidden = document.visibilityState === 'hidden';
     const onVisibilityChange = () => {
@@ -1209,17 +1330,14 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
       }
       if (wasHidden && document.visibilityState === 'visible') {
         wasHidden = false;
-        scheduleSidebarRefresh();
-        void checkActivePageRemoteUpdate();
+        catchUp();
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     return () => {
-      es.removeEventListener('connected', onConnected);
-      es.removeEventListener('workspace', onWorkspaceEvent);
-      es.removeEventListener('error', onError);
-      es.close();
+      disposed = true;
+      for (const fn of cleanups) fn();
       document.removeEventListener('visibilitychange', onVisibilityChange);
       if (sidebarRefreshTimerRef.current !== null) {
         window.clearTimeout(sidebarRefreshTimerRef.current);
@@ -1228,6 +1346,7 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
     };
   }, [
     enabled,
+    realtimeTransport,
     checkActivePageRemoteUpdate,
     handleRemoteActivePageDeleted,
     scheduleSidebarRefresh,

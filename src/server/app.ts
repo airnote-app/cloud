@@ -1,7 +1,3 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import { Readable } from 'node:stream';
-import { serveStatic } from '@hono/node-server/serve-static';
 import { Hono } from 'hono';
 import type { PortalInfoResponse } from '../shared/types.js';
 import { type AppDeps, type AppEnv, jsonError } from './context.js';
@@ -16,6 +12,11 @@ import { createSearchRoutes } from './routes/search.js';
 import { createSectionRoutes } from './routes/sections.js';
 import { WorkspaceEventHub } from './realtime/event-hub.js';
 
+/**
+ * 运行时无关的 Hono 应用工厂（Node 与 Cloudflare DO 共用）。
+ * 严禁在此文件引入 node:fs / node:path / @hono/node-server 等 Node 专属依赖；
+ * Node 侧静态资源托管与本地 .dmg 提供器见 node-app.ts。
+ */
 export function createApp(rawDeps: AppDeps): Hono<AppEnv> {
   const deps: AppDeps = {
     ...rawDeps,
@@ -29,9 +30,19 @@ export function createApp(rawDeps: AppDeps): Hono<AppEnv> {
   app.get('/api/health', (c) => c.json({ ok: true, service: 'AirNote', timestamp: Date.now() }));
 
   app.get('/api/portal', (c) => {
+    c.header('Cache-Control', 'no-store');
+    const userCountRow = deps.db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as
+      | { cnt: number }
+      | undefined;
+    const initialized = Number(userCountRow?.cnt ?? 0) > 0;
+
+    const realtimeTransport = deps.realtimeTransport ?? 'sse';
+
     const externalUrl = deps.config.desktopDownloadUrl;
     if (externalUrl) {
       const payload: PortalInfoResponse = {
+        initialized,
+        realtimeTransport,
         desktopClient: {
           available: true,
           platform: 'macOS',
@@ -43,26 +54,25 @@ export function createApp(rawDeps: AppDeps): Hono<AppEnv> {
       return c.json(payload);
     }
 
-    const releasePath = path.resolve(process.cwd(), deps.config.desktopReleasePath);
-    try {
-      const stat = fs.statSync(releasePath);
-      if (stat.isFile()) {
-        const payload: PortalInfoResponse = {
-          desktopClient: {
-            available: true,
-            platform: 'macOS',
-            fileName: path.basename(releasePath) || 'AirNote.dmg',
-            downloadUrl: '/api/portal/desktop-client',
-            sizeBytes: stat.size,
-          },
-        };
-        return c.json(payload);
-      }
-    } catch {
-      // Desktop release file not present; fall through gracefully
+    const release = deps.desktopRelease?.stat() ?? null;
+    if (release) {
+      const payload: PortalInfoResponse = {
+        initialized,
+        realtimeTransport,
+        desktopClient: {
+          available: true,
+          platform: 'macOS',
+          fileName: release.fileName,
+          downloadUrl: '/api/portal/desktop-client',
+          sizeBytes: release.sizeBytes,
+        },
+      };
+      return c.json(payload);
     }
 
     const payload: PortalInfoResponse = {
+      initialized,
+      realtimeTransport,
       desktopClient: {
         available: false,
         platform: 'macOS',
@@ -75,25 +85,18 @@ export function createApp(rawDeps: AppDeps): Hono<AppEnv> {
   });
 
   app.get('/api/portal/desktop-client', (c) => {
-    const releasePath = path.resolve(process.cwd(), deps.config.desktopReleasePath);
-    let stat: fs.Stats;
-    try {
-      stat = fs.statSync(releasePath);
-      if (!stat.isFile()) {
-        return jsonError(c, 404, 'NOT_FOUND', '当前实例尚未提供桌面客户端安装包');
-      }
-    } catch {
+    const opened = deps.desktopRelease?.open() ?? null;
+    if (!opened) {
       return jsonError(c, 404, 'NOT_FOUND', '当前实例尚未提供桌面客户端安装包');
     }
 
-    const fileName = (path.basename(releasePath) || 'AirNote.dmg').replace(/["\r\n]/g, '');
-    const stream = Readable.toWeb(fs.createReadStream(releasePath)) as ReadableStream;
-    return new Response(stream, {
+    const fileName = opened.info.fileName.replace(/["\r\n]/g, '');
+    return new Response(opened.body, {
       status: 200,
       headers: {
         'Content-Type': 'application/octet-stream',
         'Content-Disposition': `attachment; filename="${fileName}"`,
-        'Content-Length': String(stat.size),
+        'Content-Length': String(opened.info.sizeBytes),
         'X-Content-Type-Options': 'nosniff',
         'Cache-Control': 'private, no-store',
       },
@@ -115,16 +118,6 @@ export function createApp(rawDeps: AppDeps): Hono<AppEnv> {
     console.error('[AirNote Error]', err);
     return jsonError(c, 500, 'INTERNAL_ERROR', '服务器内部错误，请稍后重试');
   });
-
-  // Production static asset hosting (single-process mode)
-  const clientDistDir = path.resolve(process.cwd(), 'dist/client');
-  if (fs.existsSync(clientDistDir)) {
-    app.use('/*', serveStatic({ root: './dist/client' }));
-    app.get('*', (c) => {
-      const indexHtml = fs.readFileSync(path.join(clientDistDir, 'index.html'), 'utf8');
-      return c.html(indexHtml);
-    });
-  }
 
   return app;
 }

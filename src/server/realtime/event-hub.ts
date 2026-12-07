@@ -10,12 +10,38 @@ interface Subscriber {
 
 const MAX_CONNECTIONS_PER_USER = 24;
 
+export interface RealtimeConnectionParams {
+  userId: string;
+  sessionId: string;
+  clientId: string | null;
+}
+
+/**
+ * 运行时无关的实时事件总线接口：
+ * - Node：WorkspaceEventHub（内存 + SSE 订阅）
+ * - Cloudflare DO：DoWebSocketEventHub（WebSocket Hibernation，Tag 按 user/session 隔离）
+ */
+export interface WorkspaceEventHubLike {
+  publish(userId: string, event: WorkspaceEvent): void;
+  broadcastAll(event: WorkspaceEvent): void;
+  disconnectSession(sessionId: string): void;
+  disconnectUser(userId: string): void;
+  disconnectAll?(): void;
+  /** SSE 订阅（仅 Node 内存总线提供） */
+  subscribe?(params: RealtimeConnectionParams & {
+    send: (event: WorkspaceEvent) => void;
+    close: () => void;
+  }): () => void;
+  /** WebSocket 握手（仅 DO 总线提供），返回 101 响应 */
+  acceptWebSocket?(params: RealtimeConnectionParams): Response;
+}
+
 /**
  * 内存级多端实时事件总线（严格按 userId 隔离）：
  * - 只向同一账号下的其他在线客户端推送，严禁跨用户广播。
  * - 支持按 clientId 过滤回声、按 sessionId/userId 主动断开 SSE 连接。
  */
-export class WorkspaceEventHub {
+export class WorkspaceEventHub implements WorkspaceEventHubLike {
   private readonly channels = new Map<string, Set<Subscriber>>();
 
   subscribe(params: {
@@ -122,6 +148,10 @@ export class WorkspaceEventHub {
         // ignore
       }
     }
+  }
+
+  disconnectAll(): void {
+    this.closeAll();
   }
 
   closeAll(): void {

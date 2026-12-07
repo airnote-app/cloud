@@ -1,4 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
+import type { SqlDb } from '../adapters/db/types.js';
+import { MAX_SEARCH_QUERY_LENGTH } from '../../shared/validators.js';
 import type { SearchResultItem } from '../../shared/types.js';
 
 export interface SearchService {
@@ -75,10 +76,10 @@ function mapSearchRow(row: SearchRow, fallbackQuery: string): SearchResultItem {
  * 3. 对中文连续子串自动补充用户隔离内的精确子串召回，兼顾英文词元与中文子串检索体验。
  */
 export class SqliteFts5SearchService implements SearchService {
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: SqlDb) {}
 
   search(userId: string, rawQuery: string, limit = 30): SearchResultItem[] {
-    const q = rawQuery.trim();
+    const q = rawQuery.trim().slice(0, MAX_SEARCH_QUERY_LENGTH);
     const safeLimit = Math.min(Math.max(1, limit), 50);
 
     if (!q) {
@@ -134,7 +135,6 @@ export class SqliteFts5SearchService implements SearchService {
     // 2. Supplement for CJK mid-word substrings & section name matches
     if (results.length < safeLimit) {
       const remaining = safeLimit - results.length;
-      const likePattern = `%${q.replace(/[%_\\]/g, '\\$&')}%`;
       const likeRows = this.db
         .prepare(
           `SELECT p.id, s.notebook_id, n.name AS notebook_name, n.icon AS notebook_icon,
@@ -144,7 +144,7 @@ export class SqliteFts5SearchService implements SearchService {
            JOIN sections s ON s.id = p.section_id AND s.user_id = ?
            JOIN notebooks n ON n.id = s.notebook_id AND n.user_id = ?
            WHERE p.user_id = ? AND p.is_deleted = 0
-             AND (p.title LIKE ? ESCAPE '\\' OR p.content_text LIKE ? ESCAPE '\\' OR s.name LIKE ? ESCAPE '\\')
+             AND (instr(lower(p.title), lower(?)) > 0 OR instr(lower(p.content_text), lower(?)) > 0 OR instr(lower(s.name), lower(?)) > 0)
            ORDER BY p.updated_at DESC
            LIMIT ?`,
         )
@@ -152,9 +152,9 @@ export class SqliteFts5SearchService implements SearchService {
           userId,
           userId,
           userId,
-          likePattern,
-          likePattern,
-          likePattern,
+          q,
+          q,
+          q,
           remaining + seen.size,
         ) as unknown as SearchRow[];
 

@@ -13,8 +13,15 @@ export interface AppConfig {
   sessionTtlDays: number;
   cookieSecure: 'auto' | boolean;
   trustProxy: boolean;
+  /** 是否信任 Cloudflare 注入的 cf-connecting-ip（仅在 Cloudflare Workers 或前端经过 Cloudflare 代理时开启） */
+  trustCloudflare?: boolean;
   desktopDownloadUrl: string | null;
   desktopReleasePath: string;
+  /**
+   * 单次整包 .airnote 导出允许携带的附件总字节数；超过时改为分卷导出。
+   * Node 默认不限制（null），Cloudflare 默认 30 MB（Workers 内存上限 128 MB）。
+   */
+  maxBackupAttachmentBytes?: number | null;
 }
 
 function loadDotEnvIfPresent(): void {
@@ -91,6 +98,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     (rawCookieSecure === 'true' ? true : rawCookieSecure === 'false' ? false : 'auto');
 
   const trustProxy = overrides.trustProxy ?? process.env.TRUST_PROXY === 'true';
+  const trustCloudflare = overrides.trustCloudflare ?? process.env.TRUST_CLOUDFLARE === 'true';
   const masterKey = overrides.masterKey ?? resolveMasterKey(dbPath, isProduction);
   const rawDesktopUrl = overrides.desktopDownloadUrl ?? process.env.DESKTOP_DOWNLOAD_URL?.trim();
   const desktopDownloadUrl = rawDesktopUrl ? rawDesktopUrl : null;
@@ -108,6 +116,7 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     sessionTtlDays,
     cookieSecure,
     trustProxy,
+    trustCloudflare,
     desktopDownloadUrl,
     desktopReleasePath,
   };

@@ -7,7 +7,6 @@ import {
 import { type AppDeps, type AppEnv, emitWorkspaceEvent, jsonError } from '../context.js';
 import { createScopedDb } from '../db/scoped.js';
 import { createRequireAuth } from '../middleware/auth.js';
-import { unlinkUserAttachmentFiles } from './attachments.js';
 
 export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
@@ -47,7 +46,7 @@ export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
   });
 
   // DELETE /api/sections/:id
-  router.delete('/:id', (c) => {
+  router.delete('/:id', async (c) => {
     const userId = c.get('user').id;
     const sectionId = c.req.param('id');
     const attachmentPaths = (
@@ -66,7 +65,7 @@ export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 404, 'NOT_FOUND', '分区不存在');
     }
     if (attachmentPaths.length > 0) {
-      unlinkUserAttachmentFiles(deps.config.uploadsDir, userId, attachmentPaths);
+      await deps.storage.deleteMany(userId, attachmentPaths);
     }
     emitWorkspaceEvent(deps, c, 'section.changed', { sectionId });
     return c.json({ ok: true });

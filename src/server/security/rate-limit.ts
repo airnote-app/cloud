@@ -1,7 +1,49 @@
-interface RateBucket {
+export interface RateBucket {
   failures: number;
   windowStart: number;
   lockedUntil: number | null;
+}
+
+/**
+ * 限流桶存储（同步接口）：
+ * - Node：进程内存（MemoryRateLimitStore，进程常驻）
+ * - Cloudflare DO：SQLite 表 rate_limit_buckets（DoRateLimitStore），DO 休眠/重启后计数不丢失
+ */
+export interface RateLimitStore {
+  get(key: string): RateBucket | undefined;
+  set(key: string, bucket: RateBucket): void;
+  delete(key: string): void;
+  clear(): void;
+  /** 删除已过期（锁定结束且窗口过期）的桶 */
+  purgeExpired(now: number, windowMs: number): void;
+}
+
+export class MemoryRateLimitStore implements RateLimitStore {
+  private readonly buckets = new Map<string, RateBucket>();
+
+  get(key: string): RateBucket | undefined {
+    const bucket = this.buckets.get(key);
+    return bucket ? { ...bucket } : undefined;
+  }
+
+  set(key: string, bucket: RateBucket): void {
+    this.buckets.set(key, { ...bucket });
+  }
+
+  delete(key: string): void {
+    this.buckets.delete(key);
+  }
+
+  clear(): void {
+    this.buckets.clear();
+  }
+
+  purgeExpired(now: number, windowMs: number): void {
+    for (const [key, bucket] of this.buckets) {
+      const lockOver = bucket.lockedUntil === null || bucket.lockedUntil <= now;
+      if (lockOver && now - bucket.windowStart > windowMs) this.buckets.delete(key);
+    }
+  }
 }
 
 export interface RateLimitCheckResult {
@@ -13,6 +55,7 @@ export interface RateLimiterOptions {
   maxFailures?: number;
   lockoutMs?: number;
   windowMs?: number;
+  store?: RateLimitStore;
 }
 
 /**
@@ -23,9 +66,10 @@ export class DualDimensionRateLimiter {
   private readonly maxFailures: number;
   private readonly lockoutMs: number;
   private readonly windowMs: number;
-  private readonly buckets = new Map<string, RateBucket>();
+  private readonly buckets: RateLimitStore;
 
   constructor(options: RateLimiterOptions = {}) {
+    this.buckets = options.store ?? new MemoryRateLimitStore();
     this.maxFailures = options.maxFailures ?? 5;
     this.lockoutMs = options.lockoutMs ?? 15 * 60 * 1000;
     this.windowMs = options.windowMs ?? 15 * 60 * 1000;
@@ -74,6 +118,7 @@ export class DualDimensionRateLimiter {
     if (existing.failures >= this.maxFailures) {
       existing.lockedUntil = now + this.lockoutMs;
     }
+    this.buckets.set(key, existing);
   }
 
   check(scope: string, ip: string, account: string, now = Date.now()): RateLimitCheckResult {
@@ -102,5 +147,9 @@ export class DualDimensionRateLimiter {
 
   clear(): void {
     this.buckets.clear();
+  }
+
+  purgeExpired(now = Date.now()): void {
+    this.buckets.purgeExpired(now, Math.max(this.windowMs, this.lockoutMs));
   }
 }

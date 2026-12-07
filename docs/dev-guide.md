@@ -77,7 +77,7 @@ AirNote/
 ├── tsconfig.server.json
 ├── vite.config.ts
 ├── vitest.config.ts
-└── .env.example
+└── .env.node.example
 ```
 
 补充约定：
@@ -248,7 +248,7 @@ feat(mobile): 完成移动端四级钻取核心交互
 
 1. 拉取代码并确认分支状态，核对本机 Node.js 版本（`v26.13.0`+）。
 2. 执行 `npm install` 安装依赖。
-3. 复制 `.env.example` 为本地 `.env`，填入本地开发用的主加密密钥与端口配置（严禁把 `.env` 提交进仓库）。
+3. 复制 `.env.node.example` 为本地 `.env`，填入本地开发用的主加密密钥与端口配置（严禁把 `.env` 提交进仓库）。
 4. 运行数据库初始化与管理员初始化 CLI（如 `init-admin`）创建首位超级管理员账号。
 5. 启动本地前后端开发服务（Vite 开发服务器代理 `/api` 至 Hono 后端），确认登录页、桌面端三栏与移动端视口（`390×844`）均可正常访问。
 6. 运行类型检查（`tsc --noEmit`）与自动化测试，确认核心链路与数据隔离测试全部通过。
@@ -257,7 +257,7 @@ feat(mobile): 完成移动端四级钻取核心交互
 
 本地开发默认要求：
 
-- 配置文件只保留 `.env.example` 模板，严禁将真实密钥、生产配置及 `data/` 目录提交入库。
+- 配置文件只保留 `.env.node.example`（Node / Docker）与 `.dev.vars.example`（Cloudflare）模板，严禁将真实密钥、生产配置及 `data/` 目录提交入库。
 - 需要变更 SQLite 表结构或索引时，先同步更新 [02-architecture-and-security.md](02-architecture-and-security.md) 与幂等建表/迁移脚本，并在干净库和存量库上验证迁移及 FTS5 同步。
 - 前端页面参考 `docs/prototypes/ui-prototype-v4-final.html` 与 [03-ui-ux-design-spec.md](03-ui-ux-design-spec.md) 按 React 组件与 Tailwind v4 规范落地，避免整页硬编码复制。
 - 生产发版前务必执行 `npm run build && npm start` 验证单进程静态资源托管与完整 API 联调；本地/生产备份统一使用内置热备份命令（`npm run backup`）或 `sqlite3 data/airnote.db ".backup ..."`。

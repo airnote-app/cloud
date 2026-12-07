@@ -1,15 +1,18 @@
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import type { DatabaseSync } from 'node:sqlite';
+import type { SqlDb } from './adapters/db/types.js';
+import type { BlobStorage } from './adapters/storage/types.js';
 import type {
   AuthUser,
+  RealtimeTransport,
   UserRole,
   UserStatus,
   WorkspaceEvent,
   WorkspaceEventType,
 } from '../shared/types.js';
 import type { AppConfig } from './config.js';
-import type { WorkspaceEventHub } from './realtime/event-hub.js';
+import type { WorkspaceEventHubLike } from './realtime/event-hub.js';
+import type { PasswordHasher } from './security/password.js';
 import type { DualDimensionRateLimiter } from './security/rate-limit.js';
 
 export interface UserRow {
@@ -28,10 +31,28 @@ export interface UserRow {
 }
 
 export interface AppDeps {
-  db: DatabaseSync;
+  db: SqlDb;
   config: AppConfig;
   rateLimiter: DualDimensionRateLimiter;
-  eventHub?: WorkspaceEventHub;
+  /** 附件二进制存储（Node: LocalFsBlobStorage；Cloudflare: DoSqliteBlobStorage / R2BlobStorage） */
+  storage: BlobStorage;
+  /** 密码与恢复码哈希（Node: Argon2PasswordHasher；Cloudflare: Pbkdf2PasswordHasher） */
+  passwordHasher: PasswordHasher;
+  eventHub?: WorkspaceEventHubLike;
+  /** 可选：实例自托管的桌面客户端安装包（Node 读取本地 .dmg；Cloudflare 不提供） */
+  desktopRelease?: DesktopReleaseProvider;
+  /** /api/portal 下发给前端的实时同步传输层，缺省 'sse' */
+  realtimeTransport?: RealtimeTransport;
+}
+
+export interface DesktopReleaseInfo {
+  fileName: string;
+  sizeBytes: number;
+}
+
+export interface DesktopReleaseProvider {
+  stat(): DesktopReleaseInfo | null;
+  open(): { info: DesktopReleaseInfo; body: ReadableStream } | null;
 }
 
 export const CLIENT_ID_HEADER = 'x-airnote-client-id';

@@ -11,7 +11,8 @@ interface AdminConsoleModalProps {
 }
 
 const ACTION_LABELS: Record<string, string> = {
-  cli_init_admin: '初始化超级管理员',
+  cli_init_admin: 'CLI 初始化超级管理员',
+  web_init_admin: '应用端初始化超级管理员',
   login_success: '密码登录成功',
   login_2fa_success: '2FA 登录成功',
   login_recovery_code_success: '恢复码登录成功',
