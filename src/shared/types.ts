@@ -206,3 +206,26 @@ export interface PortalInfoResponse {
     sizeBytes: number | null;
   };
 }
+
+// Multi-device Realtime Sync (SSE)
+export type WorkspaceEventType =
+  | 'page.updated'
+  | 'page.created'
+  | 'page.deleted'
+  | 'pages.reordered'
+  | 'attachment.changed'
+  | 'section.changed'
+  | 'notebook.changed'
+  | 'workspace.reload';
+
+export interface WorkspaceEvent {
+  type: WorkspaceEventType;
+  sourceClientId: string | null;
+  timestamp: number;
+  pageId?: string;
+  sectionId?: string;
+  previousSectionId?: string;
+  notebookId?: string;
+  updatedAt?: number;
+  permanent?: boolean;
+}

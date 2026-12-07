@@ -9,12 +9,18 @@ import { createCsrfMiddleware, createSecurityHeadersMiddleware } from './middlew
 import { createAdminRoutes } from './routes/admin.js';
 import { createAttachmentRoutes } from './routes/attachments.js';
 import { createAuthRoutes } from './routes/auth.js';
+import { createEventRoutes } from './routes/events.js';
 import { createNotebookRoutes } from './routes/notebooks.js';
 import { createPageRoutes } from './routes/pages.js';
 import { createSearchRoutes } from './routes/search.js';
 import { createSectionRoutes } from './routes/sections.js';
+import { WorkspaceEventHub } from './realtime/event-hub.js';
 
-export function createApp(deps: AppDeps): Hono<AppEnv> {
+export function createApp(rawDeps: AppDeps): Hono<AppEnv> {
+  const deps: AppDeps = {
+    ...rawDeps,
+    eventHub: rawDeps.eventHub ?? new WorkspaceEventHub(),
+  };
   const app = new Hono<AppEnv>();
 
   app.use('*', createSecurityHeadersMiddleware(deps));
@@ -96,6 +102,7 @@ export function createApp(deps: AppDeps): Hono<AppEnv> {
 
   app.route('/api/auth', createAuthRoutes(deps));
   app.route('/api/admin', createAdminRoutes(deps));
+  app.route('/api/events', createEventRoutes(deps));
   app.route('/api/notebooks', createNotebookRoutes(deps));
   app.route('/api/sections', createSectionRoutes(deps));
   app.route('/api/pages', createPageRoutes(deps));

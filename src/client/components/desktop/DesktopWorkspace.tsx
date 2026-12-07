@@ -14,6 +14,8 @@ import {
   NotebookDialog,
   SectionDialog,
 } from '@client/components/modals/NoteModals';
+import { NotificationBell } from '@client/components/notifications/NotificationBell';
+import { pushAppNotification } from '@client/stores/notifications';
 import { type WorkspaceController, formatRelativeTime } from '@client/stores/useWorkspace';
 import { burstSparkles } from '@client/utils/effects';
 import {
@@ -109,7 +111,16 @@ export function DesktopWorkspace({
     activeSection,
     activePage,
     syncStatus,
+    remoteRevision,
+    attachmentRevision,
+    setEditorActive,
   } = workspace;
+
+  // Clear desktop title focus marker when switching pages or unmounting
+  useEffect(() => {
+    setEditorActive('desktop-title', false);
+    return () => setEditorActive('desktop-title', false);
+  }, [activePage?.id, setEditorActive]);
 
   const filteredPages = pageFilter.trim()
     ? pages.filter(
@@ -279,8 +290,21 @@ export function DesktopWorkspace({
       downloadTextFile(filename, mdDoc);
       if (evt) burstSparkles(evt, softGlow);
       onToast(`✦ 已导出「${filename}」`);
+      pushAppNotification({
+        title: '已导出 Markdown',
+        body: filename,
+        category: 'backup',
+        severity: 'success',
+      });
     } catch {
       onToast('导出 Markdown 失败');
+      pushAppNotification({
+        title: '导出 Markdown 失败',
+        body: '生成或下载页面 Markdown 文件时出错，请重试',
+        category: 'backup',
+        severity: 'critical',
+        dedupeKey: `backup:md:${pageId}`,
+      });
     }
   };
 
@@ -1169,14 +1193,15 @@ export function DesktopWorkspace({
             </span>
           </div>
 
-          {activePage && (
-            <div className="flex items-center gap-2 shrink-0">
-              <span
-                className="px-2.5 py-1 rounded-full text-[11px] font-medium"
-                style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
-              >
-                <span className={syncBadge.dot}>✦</span> {syncBadge.label}
-              </span>
+          <div className="flex items-center gap-2 shrink-0">
+            {activePage && (
+              <>
+                <span
+                  className="px-2.5 py-1 rounded-full text-[11px] font-medium"
+                  style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
+                >
+                  <span className={syncBadge.dot}>✦</span> {syncBadge.label}
+                </span>
               <button
                 type="button"
                 onClick={(e) => {
@@ -1270,8 +1295,10 @@ export function DesktopWorkspace({
               >
                 🗑
               </button>
-            </div>
-          )}
+              </>
+            )}
+            <NotificationBell variant="desktop" />
+          </div>
         </div>
 
         {/* Editor Area */}
@@ -1282,6 +1309,8 @@ export function DesktopWorkspace({
                 ref={titleInputRef}
                 type="text"
                 value={activePage.title}
+                onFocus={() => setEditorActive('desktop-title', true)}
+                onBlur={() => setEditorActive('desktop-title', false)}
                 onChange={(e) => workspace.updateActivePageDraft({ title: e.target.value })}
                 placeholder="无标题页面"
                 className="w-full text-[28px] font-extrabold tracking-tight bg-transparent outline-none mb-3"
@@ -1324,9 +1353,12 @@ export function DesktopWorkspace({
                 pageId={activePage.id}
                 contentJson={activePage.contentJson}
                 contentText={activePage.contentText}
+                remoteRevision={remoteRevision}
+                attachmentRevision={attachmentRevision}
                 variant="desktop"
                 softGlow={softGlow}
                 onChange={(payload) => workspace.updateActivePageDraft(payload)}
+                onFocusChange={(focused) => setEditorActive('desktop-editor', focused)}
                 onBlurSave={() => void workspace.flushPendingSave()}
                 onToast={onToast}
               />

@@ -5,10 +5,21 @@ import {
   type PageDetail,
   type PageSummary,
   type SectionItem,
+  type WorkspaceEvent,
 } from '@shared/types';
-import { ApiError, notesApi } from '@client/api/client';
+import { ApiError, eventsApi, getClientId, notesApi } from '@client/api/client';
+import { pushAppNotification } from '@client/stores/notifications';
 
 export type SyncStatus = 'synced' | 'dirty' | 'saving' | 'error';
+
+export interface RemoteConflictState {
+  kind: 'updated' | 'deleted';
+  pageId: string;
+  hasLocalChanges: boolean;
+  serverPage: PageDetail | null;
+  permanent?: boolean;
+  detectedAt: number;
+}
 
 export function formatRelativeTime(ts: number): string {
   const diff = Date.now() - ts;
@@ -55,33 +66,83 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
   const [activePageId, setActivePageId] = useState<string | null>(null);
   const [activePage, setActivePage] = useState<PageDetail | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('synced');
+  const [remoteRevision, setRemoteRevision] = useState(0);
+  const [attachmentRevision, setAttachmentRevision] = useState(0);
+  const [remoteConflict, setRemoteConflict] = useState<RemoteConflictState | null>(null);
 
   const pendingDraftRef = useRef<PendingDraft | null>(null);
   const saveTimerRef = useRef<number | null>(null);
+  const savingInFlightRef = useRef(false);
+  const baseUpdatedAtRef = useRef<{ pageId: string; updatedAt: number } | null>(null);
+  const activeEditSourcesRef = useRef<Set<string>>(new Set());
+  const sidebarRefreshTimerRef = useRef<number | null>(null);
+
+  const activeNotebookIdRef = useRef(activeNotebookId);
+  activeNotebookIdRef.current = activeNotebookId;
+  const activeSectionIdRef = useRef(activeSectionId);
+  activeSectionIdRef.current = activeSectionId;
+  const activePageIdRef = useRef(activePageId);
+  activePageIdRef.current = activePageId;
+  const activePageRef = useRef(activePage);
+  activePageRef.current = activePage;
+  const syncStatusRef = useRef(syncStatus);
+  syncStatusRef.current = syncStatus;
+  const remoteConflictRef = useRef(remoteConflict);
+  remoteConflictRef.current = remoteConflict;
+
+  const isEditorActive = () => activeEditSourcesRef.current.size > 0;
+
+  const setEditorActive = useCallback((source: string, active: boolean) => {
+    if (active) {
+      activeEditSourcesRef.current.add(source);
+    } else {
+      activeEditSourcesRef.current.delete(source);
+    }
+  }, []);
 
   const reportError = useCallback(
     (err: unknown, fallback: string) => {
-      onToast(err instanceof ApiError ? err.message : fallback);
+      const detail = err instanceof ApiError ? err.message : fallback;
+      onToast(detail);
+      pushAppNotification({
+        title: fallback,
+        body: detail !== fallback ? detail : undefined,
+        category: 'sync',
+        severity: 'critical',
+        dedupeKey: `sync:err:${fallback}`,
+      });
     },
     [onToast],
   );
 
-  const flushPendingSave = useCallback(async () => {
+  const flushPendingSave = useCallback(async (options?: { force?: boolean }) => {
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
     const draft = pendingDraftRef.current;
     if (!draft) return;
+    if (savingInFlightRef.current && !options?.force) return;
+
     pendingDraftRef.current = null;
+    savingInFlightRef.current = true;
     setSyncStatus('saving');
+
+    const expectedUpdatedAt =
+      !options?.force && baseUpdatedAtRef.current?.pageId === draft.pageId
+        ? baseUpdatedAtRef.current.updatedAt
+        : undefined;
+
     try {
       const { page } = await notesApi.updatePage(draft.pageId, {
         title: draft.title,
         contentText: draft.contentText,
         contentJson: draft.contentJson,
+        ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
       });
-      setSyncStatus('synced');
+      if (baseUpdatedAtRef.current?.pageId === page.id || activePageIdRef.current === page.id) {
+        baseUpdatedAtRef.current = { pageId: page.id, updatedAt: page.updatedAt };
+      }
       setPages((prev) =>
         prev.map((p) =>
           p.id === page.id
@@ -99,8 +160,55 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
       setActivePage((prev) =>
         prev && prev.id === page.id ? { ...prev, updatedAt: page.updatedAt } : prev,
       );
-    } catch {
-      setSyncStatus('error');
+
+      // If newer keystrokes queued while this request was in flight, schedule another flush
+      if (pendingDraftRef.current) {
+        setSyncStatus('dirty');
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+        }
+        saveTimerRef.current = window.setTimeout(() => {
+          void flushPendingSave();
+        }, 320);
+      } else {
+        setSyncStatus('synced');
+      }
+    } catch (err) {
+      // Preserve unsaved draft so user never loses work
+      if (!pendingDraftRef.current) {
+        pendingDraftRef.current = draft;
+      }
+      if (err instanceof ApiError && err.status === 409 && err.code === 'PAGE_CONFLICT') {
+        const serverPage =
+          (err.details as { serverPage?: PageDetail } | undefined)?.serverPage ?? null;
+        setSyncStatus('dirty');
+        setRemoteConflict({
+          kind: 'updated',
+          pageId: draft.pageId,
+          hasLocalChanges: true,
+          serverPage,
+          detectedAt: Date.now(),
+        });
+        pushAppNotification({
+          title: '检测到多端编辑冲突',
+          body: `页面「${draft.title || '无标题页面'}」已在其他设备更新，请选择保留版本`,
+          category: 'sync',
+          severity: 'critical',
+          dedupeKey: `sync:conflict:${draft.pageId}`,
+        });
+      } else {
+        setSyncStatus('error');
+        const reason = err instanceof ApiError ? err.message : '网络或服务端暂时不可用';
+        pushAppNotification({
+          title: '云端同步保存失败',
+          body: `页面「${draft.title || '无标题页面'}」暂未保存：${reason}`,
+          category: 'sync',
+          severity: 'critical',
+          dedupeKey: `sync:save:${draft.pageId}`,
+        });
+      }
+    } finally {
+      savingInFlightRef.current = false;
     }
   }, []);
 
@@ -126,14 +234,17 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
   const loadPageDetail = useCallback(
     async (pageId: string | null) => {
       await flushPendingSave();
+      setRemoteConflict(null);
       setActivePageId(pageId);
       if (!pageId) {
+        baseUpdatedAtRef.current = null;
         setActivePage(null);
         setSyncStatus('synced');
         return null;
       }
       try {
         const { page } = await notesApi.getPage(pageId);
+        baseUpdatedAtRef.current = { pageId: page.id, updatedAt: page.updatedAt };
         setActivePage(page);
         setSyncStatus('synced');
         return page;
@@ -461,6 +572,8 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
         const { pages: nextPages } = await notesApi.listPages(sectionId);
         setActiveSectionId(sectionId);
         setPages(nextPages);
+        setRemoteConflict(null);
+        baseUpdatedAtRef.current = { pageId: page.id, updatedAt: page.updatedAt };
         setActivePageId(page.id);
         setActivePage(page);
         setSyncStatus('synced');
@@ -478,8 +591,19 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
     async (pageId: string, nextPinned: boolean) => {
       try {
         const { page } = await notesApi.updatePage(pageId, { isPinned: nextPinned });
-        setPages((prev) => prev.map((p) => (p.id === pageId ? { ...p, isPinned: page.isPinned } : p)));
-        setActivePage((prev) => (prev && prev.id === pageId ? { ...prev, isPinned: page.isPinned } : prev));
+        if (baseUpdatedAtRef.current?.pageId === pageId) {
+          baseUpdatedAtRef.current = { pageId: page.id, updatedAt: page.updatedAt };
+        }
+        setPages((prev) =>
+          prev.map((p) =>
+            p.id === pageId ? { ...p, isPinned: page.isPinned, updatedAt: page.updatedAt } : p,
+          ),
+        );
+        setActivePage((prev) =>
+          prev && prev.id === pageId
+            ? { ...prev, isPinned: page.isPinned, updatedAt: page.updatedAt }
+            : prev,
+        );
         const { pages: nextPinnedList } = await notesApi.listPinnedPages();
         setPinnedPages(nextPinnedList);
         onToast(page.isPinned ? '★ 已星标置顶' : '已取消星标置顶');
@@ -626,6 +750,489 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
     [reportError],
   );
 
+  // ==================== Multi-device Realtime Sync (SSE) ====================
+
+  const applyRemotePageDetail = useCallback((serverPage: PageDetail, notifyToast?: string) => {
+    baseUpdatedAtRef.current = { pageId: serverPage.id, updatedAt: serverPage.updatedAt };
+    setActivePage(serverPage);
+    setPages((prev) =>
+      prev.map((p) =>
+        p.id === serverPage.id
+          ? {
+              ...p,
+              title: serverPage.title,
+              preview: serverPage.preview,
+              isPinned: serverPage.isPinned,
+              sectionId: serverPage.sectionId,
+              notebookId: serverPage.notebookId,
+              updatedAt: serverPage.updatedAt,
+            }
+          : p,
+      ),
+    );
+    setPinnedPages((prev) =>
+      prev.map((p) =>
+        p.id === serverPage.id
+          ? {
+              ...p,
+              title: serverPage.title,
+              preview: serverPage.preview,
+              isPinned: serverPage.isPinned,
+              updatedAt: serverPage.updatedAt,
+            }
+          : p,
+      ),
+    );
+    setSyncStatus('synced');
+    setRemoteRevision((v) => v + 1);
+    setAttachmentRevision((v) => v + 1);
+    if (notifyToast) {
+      onToast(notifyToast);
+    }
+  }, [onToast]);
+
+  const syncSidebarQuietly = useCallback(async () => {
+    try {
+      const { notebooks: nextNbs, allSections: nextAllSecs } = await refreshGlobalMeta();
+      const curNbId = activeNotebookIdRef.current;
+      const curSecId = activeSectionIdRef.current;
+      const draft = pendingDraftRef.current;
+
+      const nbStillExists = curNbId && nextNbs.some((n) => n.id === curNbId);
+      if (nbStillExists) {
+        const { sections: nextSecs } = await notesApi.listSections(curNbId);
+        setSections(nextSecs);
+        const secStillExists = curSecId && nextSecs.some((s) => s.id === curSecId);
+        if (secStillExists) {
+          const { pages: nextPages } = await notesApi.listPages(curSecId);
+          setPages(
+            draft
+              ? nextPages.map((p) =>
+                  p.id === draft.pageId
+                    ? {
+                        ...p,
+                        title: draft.title,
+                        preview: draft.contentText.replace(/\s+/g, ' ').trim().slice(0, 120),
+                      }
+                    : p,
+                )
+              : nextPages,
+          );
+        } else if (curSecId && !draft && !isEditorActive()) {
+          const fallbackSecId = nextSecs[0]?.id ?? null;
+          setActiveSectionId(fallbackSecId);
+          if (fallbackSecId) {
+            const { pages: fallbackPages } = await notesApi.listPages(fallbackSecId);
+            setPages(fallbackPages);
+            const fallbackPageId = fallbackPages[0]?.id ?? null;
+            if (fallbackPageId) {
+              const { page } = await notesApi.getPage(fallbackPageId);
+              baseUpdatedAtRef.current = { pageId: page.id, updatedAt: page.updatedAt };
+              setActivePageId(page.id);
+              setActivePage(page);
+              setSyncStatus('synced');
+            } else {
+              baseUpdatedAtRef.current = null;
+              setActivePageId(null);
+              setActivePage(null);
+            }
+          } else {
+            setPages([]);
+            baseUpdatedAtRef.current = null;
+            setActivePageId(null);
+            setActivePage(null);
+          }
+        }
+      } else if (curNbId && !draft && !isEditorActive()) {
+        const fallbackNbId = nextNbs[0]?.id ?? null;
+        if (fallbackNbId) {
+          await selectNotebook(fallbackNbId);
+        } else {
+          setActiveNotebookId(null);
+          setSections([]);
+          setActiveSectionId(null);
+          setPages([]);
+          baseUpdatedAtRef.current = null;
+          setActivePageId(null);
+          setActivePage(null);
+        }
+      }
+
+      // Sync section name/color on activePage if renamed on another device
+      const curPage = activePageRef.current;
+      if (curPage) {
+        const matchedSec = nextAllSecs.find((s) => s.id === curPage.sectionId);
+        if (
+          matchedSec &&
+          (matchedSec.name !== curPage.sectionName || matchedSec.color !== curPage.sectionColor)
+        ) {
+          setActivePage((prev) =>
+            prev && prev.sectionId === matchedSec.id
+              ? { ...prev, sectionName: matchedSec.name, sectionColor: matchedSec.color }
+              : prev,
+          );
+        }
+      }
+    } catch {
+      // Quietly ignore transient network hiccups during background refresh
+    }
+  }, [refreshGlobalMeta, selectNotebook]);
+
+  const scheduleSidebarRefresh = useCallback(() => {
+    if (sidebarRefreshTimerRef.current !== null) {
+      window.clearTimeout(sidebarRefreshTimerRef.current);
+    }
+    sidebarRefreshTimerRef.current = window.setTimeout(() => {
+      sidebarRefreshTimerRef.current = null;
+      void syncSidebarQuietly();
+    }, 180);
+  }, [syncSidebarQuietly]);
+
+  const handleRemoteActivePageDeleted = useCallback(
+    async (pageId: string, permanent?: boolean) => {
+      if (activePageIdRef.current !== pageId) return;
+      const hasLocalChanges =
+        pendingDraftRef.current !== null ||
+        syncStatusRef.current === 'dirty' ||
+        syncStatusRef.current === 'saving' ||
+        syncStatusRef.current === 'error';
+      const conservativeBlocked =
+        hasLocalChanges || isEditorActive() || remoteConflictRef.current !== null;
+
+      if (conservativeBlocked) {
+        if (saveTimerRef.current !== null) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        setRemoteConflict({
+          kind: 'deleted',
+          pageId,
+          hasLocalChanges,
+          serverPage: null,
+          permanent,
+          detectedAt: Date.now(),
+        });
+        pushAppNotification({
+          title: '检测到页面在另一设备被删除',
+          body: `当前页面「${activePageRef.current?.title || '无标题页面'}」已在其他设备${permanent ? '彻底删除' : '移至回收站'}`,
+          category: 'sync',
+          severity: 'critical',
+          dedupeKey: `sync:conflict-deleted:${pageId}`,
+        });
+        return;
+      }
+
+      await syncSidebarQuietly();
+      if (activePageIdRef.current !== pageId) return;
+      const curSecId = activeSectionIdRef.current;
+      if (curSecId) {
+        const { pages: nextPages } = await notesApi.listPages(curSecId).catch(() => ({ pages: [] }));
+        setPages(nextPages);
+        const nextId = nextPages[0]?.id ?? null;
+        if (nextId) {
+          await loadPageDetail(nextId);
+        } else {
+          baseUpdatedAtRef.current = null;
+          setActivePageId(null);
+          setActivePage(null);
+        }
+      } else {
+        baseUpdatedAtRef.current = null;
+        setActivePageId(null);
+        setActivePage(null);
+      }
+      onToast(permanent ? '当前页面已在其他设备被彻底删除' : '当前页面已在其他设备移至回收站');
+    },
+    [loadPageDetail, onToast, syncSidebarQuietly],
+  );
+
+  const checkActivePageRemoteUpdate = useCallback(
+    async (targetPageId?: string | null, hintUpdatedAt?: number) => {
+      const pageId = targetPageId ?? activePageIdRef.current;
+      if (!pageId || activePageIdRef.current !== pageId) return;
+
+      if (
+        hintUpdatedAt !== undefined &&
+        baseUpdatedAtRef.current?.pageId === pageId &&
+        hintUpdatedAt <= baseUpdatedAtRef.current.updatedAt
+      ) {
+        return;
+      }
+
+      let serverPage: PageDetail;
+      try {
+        const res = await notesApi.getPage(pageId);
+        serverPage = res.page;
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) {
+          await handleRemoteActivePageDeleted(pageId, true);
+        }
+        return;
+      }
+
+      // User may have switched pages while fetching
+      if (activePageIdRef.current !== pageId) return;
+
+      if (serverPage.isDeleted) {
+        await handleRemoteActivePageDeleted(pageId, false);
+        return;
+      }
+
+      if (
+        baseUpdatedAtRef.current?.pageId === pageId &&
+        serverPage.updatedAt <= baseUpdatedAtRef.current.updatedAt
+      ) {
+        return;
+      }
+
+      const current = activePageRef.current;
+      const contentChanged =
+        !current ||
+        serverPage.title !== current.title ||
+        serverPage.contentJson !== current.contentJson ||
+        serverPage.contentText !== current.contentText;
+
+      if (!contentChanged) {
+        // Only metadata (pin/section/updatedAt) changed — sync silently without interrupting
+        baseUpdatedAtRef.current = { pageId: serverPage.id, updatedAt: serverPage.updatedAt };
+        setActivePage((prev) =>
+          prev && prev.id === serverPage.id
+            ? {
+                ...prev,
+                isPinned: serverPage.isPinned,
+                sectionId: serverPage.sectionId,
+                notebookId: serverPage.notebookId,
+                sectionName: serverPage.sectionName ?? prev.sectionName,
+                sectionColor: serverPage.sectionColor ?? prev.sectionColor,
+                updatedAt: serverPage.updatedAt,
+              }
+            : prev,
+        );
+        return;
+      }
+
+      const hasLocalChanges =
+        pendingDraftRef.current !== null ||
+        syncStatusRef.current === 'dirty' ||
+        syncStatusRef.current === 'saving' ||
+        syncStatusRef.current === 'error';
+
+      const conservativeBlocked =
+        hasLocalChanges || isEditorActive() || remoteConflictRef.current !== null;
+
+      if (!conservativeBlocked) {
+        applyRemotePageDetail(serverPage, '✦ 已实时同步其他设备的最新内容');
+        return;
+      }
+
+      // Conservative mode: pause auto-save and ask the user via modal
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      setRemoteConflict((prev) => ({
+        kind: 'updated',
+        pageId: serverPage.id,
+        hasLocalChanges: (prev?.pageId === serverPage.id ? prev.hasLocalChanges : false) || hasLocalChanges,
+        serverPage,
+        detectedAt: Date.now(),
+      }));
+      pushAppNotification({
+        title: '检测到多端编辑冲突',
+        body: `页面「${serverPage.title || '无标题页面'}」在其他设备被修改，请确认处理方式`,
+        category: 'sync',
+        severity: 'critical',
+        dedupeKey: `sync:conflict:${serverPage.id}`,
+      });
+    },
+    [applyRemotePageDetail, handleRemoteActivePageDeleted],
+  );
+
+  const resolveConflictLoadRemote = useCallback(async () => {
+    const conflict = remoteConflictRef.current;
+    if (!conflict) return;
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingDraftRef.current = null;
+    setRemoteConflict(null);
+
+    if (conflict.kind === 'deleted') {
+      await syncSidebarQuietly();
+      const curSecId = activeSectionIdRef.current;
+      if (curSecId) {
+        const { pages: nextPages } = await notesApi.listPages(curSecId).catch(() => ({ pages: [] }));
+        setPages(nextPages);
+        const nextId = nextPages[0]?.id ?? null;
+        if (nextId) {
+          await loadPageDetail(nextId);
+        } else {
+          baseUpdatedAtRef.current = null;
+          setActivePageId(null);
+          setActivePage(null);
+          setSyncStatus('synced');
+        }
+      } else {
+        baseUpdatedAtRef.current = null;
+        setActivePageId(null);
+        setActivePage(null);
+        setSyncStatus('synced');
+      }
+      onToast('已关闭被删除的页面');
+      return;
+    }
+
+    // Fetch freshest copy in case another update happened while modal was open
+    let latestPage = conflict.serverPage;
+    try {
+      const res = await notesApi.getPage(conflict.pageId);
+      latestPage = res.page;
+    } catch {
+      // fallback to conflict.serverPage
+    }
+
+    if (latestPage && activePageIdRef.current === latestPage.id) {
+      applyRemotePageDetail(latestPage, '✦ 已加载其他设备的最新版本');
+      scheduleSidebarRefresh();
+    }
+  }, [applyRemotePageDetail, loadPageDetail, onToast, scheduleSidebarRefresh, syncSidebarQuietly]);
+
+  const resolveConflictKeepLocal = useCallback(async () => {
+    const conflict = remoteConflictRef.current;
+    if (!conflict) return;
+    setRemoteConflict(null);
+
+    if (conflict.kind === 'deleted') {
+      return;
+    }
+
+    if (!conflict.hasLocalChanges) {
+      // User had focus in editor with no local edits and chose to defer update for now.
+      // baseUpdatedAtRef remains unchanged so any later save will re-check for conflict.
+      return;
+    }
+
+    const cur = activePageRef.current;
+    if (!cur || cur.id !== conflict.pageId) return;
+
+    pendingDraftRef.current = {
+      pageId: cur.id,
+      title: cur.title,
+      contentJson: cur.contentJson,
+      contentText: cur.contentText,
+    };
+    await flushPendingSave({ force: true });
+    if (syncStatusRef.current === 'synced') {
+      onToast('✦ 已保留本地修改并覆盖云端');
+    }
+  }, [flushPendingSave, onToast]);
+
+  // Subscribe to server SSE stream & catch up on reconnect / visibility restore
+  useEffect(() => {
+    if (!enabled || typeof EventSource === 'undefined') return;
+
+    const myClientId = getClientId();
+    let hasConnectedOnce = false;
+    let needsCatchUp = false;
+
+    const es = new EventSource(eventsApi.getStreamUrl(), { withCredentials: true });
+
+    const onConnected = () => {
+      if (hasConnectedOnce && needsCatchUp) {
+        needsCatchUp = false;
+        scheduleSidebarRefresh();
+        void checkActivePageRemoteUpdate();
+      }
+      hasConnectedOnce = true;
+    };
+
+    const onWorkspaceEvent = (msg: MessageEvent) => {
+      let event: WorkspaceEvent;
+      try {
+        event = JSON.parse(String(msg.data)) as WorkspaceEvent;
+      } catch {
+        return;
+      }
+
+      if (event.sourceClientId && event.sourceClientId === myClientId) {
+        return;
+      }
+
+      switch (event.type) {
+        case 'page.updated':
+          scheduleSidebarRefresh();
+          if (event.pageId && event.pageId === activePageIdRef.current) {
+            void checkActivePageRemoteUpdate(event.pageId, event.updatedAt);
+          }
+          break;
+        case 'page.deleted':
+          scheduleSidebarRefresh();
+          if (event.pageId && event.pageId === activePageIdRef.current) {
+            void handleRemoteActivePageDeleted(event.pageId, event.permanent);
+          }
+          break;
+        case 'attachment.changed':
+          if (event.pageId && event.pageId === activePageIdRef.current) {
+            setAttachmentRevision((v) => v + 1);
+          }
+          break;
+        case 'page.created':
+        case 'pages.reordered':
+        case 'section.changed':
+        case 'notebook.changed':
+          scheduleSidebarRefresh();
+          break;
+        case 'workspace.reload':
+          scheduleSidebarRefresh();
+          void checkActivePageRemoteUpdate();
+          break;
+      }
+    };
+
+    const onError = () => {
+      if (hasConnectedOnce) {
+        needsCatchUp = true;
+      }
+    };
+
+    es.addEventListener('connected', onConnected);
+    es.addEventListener('workspace', onWorkspaceEvent);
+    es.addEventListener('error', onError);
+
+    let wasHidden = document.visibilityState === 'hidden';
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        wasHidden = true;
+        return;
+      }
+      if (wasHidden && document.visibilityState === 'visible') {
+        wasHidden = false;
+        scheduleSidebarRefresh();
+        void checkActivePageRemoteUpdate();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+
+    return () => {
+      es.removeEventListener('connected', onConnected);
+      es.removeEventListener('workspace', onWorkspaceEvent);
+      es.removeEventListener('error', onError);
+      es.close();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (sidebarRefreshTimerRef.current !== null) {
+        window.clearTimeout(sidebarRefreshTimerRef.current);
+        sidebarRefreshTimerRef.current = null;
+      }
+    };
+  }, [
+    enabled,
+    checkActivePageRemoteUpdate,
+    handleRemoteActivePageDeleted,
+    scheduleSidebarRefresh,
+  ]);
+
   const reloadAll = useCallback(async () => {
     try {
       const { notebooks: nbs } = await refreshGlobalMeta();
@@ -671,6 +1278,12 @@ export function useWorkspace(enabled: boolean, onToast: (msg: string) => void) {
     activeSection,
     activePage,
     syncStatus,
+    remoteRevision,
+    attachmentRevision,
+    remoteConflict,
+    setEditorActive,
+    resolveConflictLoadRemote,
+    resolveConflictKeepLocal,
     selectNotebook,
     loadSectionPages,
     loadPageDetail,

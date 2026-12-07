@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Hono } from 'hono';
 import { updatePageSchema } from '../../shared/validators.js';
-import { type AppDeps, type AppEnv, jsonError } from '../context.js';
+import { type AppDeps, type AppEnv, emitWorkspaceEvent, jsonError } from '../context.js';
 import { createScopedDb } from '../db/scoped.js';
 import { createRequireAuth } from '../middleware/auth.js';
 import { attachPageAttachmentRoutes } from './attachments.js';
@@ -56,6 +56,7 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
     const scoped = createScopedDb(deps.db, userId);
     const deletedCount = scoped.emptyTrash();
     unlinkAttachmentFiles(deps.config.uploadsDir, userId, attachmentPaths);
+    emitWorkspaceEvent(deps, c, 'workspace.reload');
     return c.json({ ok: true, deletedCount });
   });
 
@@ -90,10 +91,30 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
     }
 
     const scoped = createScopedDb(deps.db, c.get('user').id);
-    const updated = scoped.updatePage(c.req.param('id'), parsed.data);
-    if (!updated) {
+    const result = scoped.updatePageWithCheck(c.req.param('id'), parsed.data);
+    if (result.status === 'not_found') {
       return jsonError(c, 404, 'NOT_FOUND', '页面、目标分区或父页面不存在');
     }
+    if (result.status === 'conflict') {
+      return jsonError(
+        c,
+        409,
+        'PAGE_CONFLICT',
+        '该页面已在其他设备上更新，请确认是否加载最新版本',
+        { serverPage: result.serverPage },
+      );
+    }
+
+    const updated = result.page;
+    emitWorkspaceEvent(deps, c, 'page.updated', {
+      pageId: updated.id,
+      sectionId: updated.sectionId,
+      ...(result.previousSectionId !== updated.sectionId
+        ? { previousSectionId: result.previousSectionId }
+        : {}),
+      notebookId: updated.notebookId,
+      updatedAt: updated.updatedAt,
+    });
     return c.json({ page: updated });
   });
 
@@ -103,6 +124,9 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
     const pageId = c.req.param('id');
     const permanent = c.req.query('permanent') === 'true';
 
+    const scoped = createScopedDb(deps.db, userId);
+    const existingPage = scoped.getPage(pageId);
+
     const attachmentPaths = permanent
       ? (
           deps.db
@@ -111,7 +135,6 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
         ).map((r) => r.storage_path)
       : [];
 
-    const scoped = createScopedDb(deps.db, userId);
     const deleted = scoped.deletePage(pageId, permanent);
     if (!deleted) {
       return jsonError(c, 404, 'NOT_FOUND', '页面不存在');
@@ -119,6 +142,11 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
     if (permanent && attachmentPaths.length > 0) {
       unlinkAttachmentFiles(deps.config.uploadsDir, userId, attachmentPaths);
     }
+    emitWorkspaceEvent(deps, c, 'page.deleted', {
+      pageId,
+      ...(existingPage ? { sectionId: existingPage.sectionId, notebookId: existingPage.notebookId } : {}),
+      permanent,
+    });
     return c.json({ ok: true, permanent });
   });
 

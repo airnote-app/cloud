@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { type Context, Hono } from 'hono';
 import type { AttachmentItem } from '../../shared/types.js';
-import { type AppDeps, type AppEnv, jsonError } from '../context.js';
+import { type AppDeps, type AppEnv, emitWorkspaceEvent, jsonError } from '../context.js';
 import { createScopedDb, ensureUserUploadDir } from '../db/scoped.js';
 import { createRequireAuth } from '../middleware/auth.js';
 import { generateId } from '../security/crypto.js';
@@ -153,6 +153,7 @@ export function createAttachmentRoutes(deps: AppDeps): Hono<AppEnv> {
       }
     }
 
+    emitWorkspaceEvent(deps, c, 'attachment.changed', { pageId: row.page_id });
     return c.json({ ok: true });
   });
 
@@ -254,6 +255,7 @@ export function attachPageAttachmentRoutes(router: Hono<AppEnv>, deps: AppDeps):
       createdAt: now,
     };
 
+    emitWorkspaceEvent(deps, c, 'attachment.changed', { pageId });
     return c.json({ attachment }, 201);
   });
 }

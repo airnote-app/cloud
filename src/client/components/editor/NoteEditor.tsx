@@ -24,6 +24,7 @@ import { Check, Copy, ExternalLink, Pencil, Redo2, Undo2, Unlink, X } from 'luci
 import type { AttachmentItem } from '@shared/types';
 import { ApiError, attachmentsApi } from '@client/api/client';
 import { Callout } from '@client/components/editor/extensions/callout';
+import { pushAppNotification } from '@client/stores/notifications';
 import { burstSparkles } from '@client/utils/effects';
 
 const lowlight = createLowlight(common);
@@ -32,10 +33,13 @@ interface NoteEditorProps {
   pageId: string;
   contentJson: string;
   contentText: string;
+  remoteRevision?: number;
+  attachmentRevision?: number;
   variant: 'desktop' | 'mobile';
   softGlow: boolean;
   editable?: boolean;
   onChange: (payload: { contentJson: string; contentText: string }) => void;
+  onFocusChange?: (focused: boolean) => void;
   onBlurSave?: () => void;
   onDoneEditing?: () => void;
   onToast: (message: string) => void;
@@ -121,10 +125,13 @@ export function NoteEditor({
   pageId,
   contentJson,
   contentText,
+  remoteRevision = 0,
+  attachmentRevision = 0,
   variant,
   softGlow,
   editable = true,
   onChange,
+  onFocusChange,
   onBlurSave,
   onDoneEditing,
   onToast,
@@ -177,11 +184,20 @@ export function NoteEditor({
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadedPageIdRef = useRef<string | null>(null);
+  const loadedRemoteRevisionRef = useRef<number>(remoteRevision);
   const suppressOnUpdateRef = useRef(false);
   const pageIdRef = useRef(pageId);
   pageIdRef.current = pageId;
   const onToastRef = useRef(onToast);
   onToastRef.current = onToast;
+  const onFocusChangeRef = useRef(onFocusChange);
+  onFocusChangeRef.current = onFocusChange;
+
+  useEffect(() => {
+    return () => {
+      onFocusChangeRef.current?.(false);
+    };
+  }, []);
 
   const closeLinkPopover = useCallback(() => {
     setLinkPopover((prev) => (prev.open ? { ...prev, open: false, editing: false } : prev));
@@ -208,7 +224,7 @@ export function NoteEditor({
 
   useEffect(() => {
     void loadAttachments(pageId);
-  }, [pageId, loadAttachments]);
+  }, [pageId, attachmentRevision, loadAttachments]);
 
   const uploadFileAndInsert = useCallback(
     async (
@@ -225,11 +241,31 @@ export function NoteEditor({
         if (insertAsImage && attachment.mimeType.startsWith('image/') && editorInstance) {
           editorInstance.chain().focus().setImage({ src: attachment.url, alt: attachment.filename }).run();
           onToast(`✦ 已上传并插入图片「${attachment.filename}」`);
+          pushAppNotification({
+            title: '图片已上传并插入',
+            body: attachment.filename,
+            category: 'attachment',
+            severity: 'success',
+          });
         } else {
           onToast(`✦ 附件「${attachment.filename}」已上传`);
+          pushAppNotification({
+            title: '附件已上传',
+            body: attachment.filename,
+            category: 'attachment',
+            severity: 'success',
+          });
         }
       } catch (err) {
-        onToast(err instanceof ApiError ? err.message : '上传附件失败，请重试');
+        const message = err instanceof ApiError ? err.message : '上传附件失败，请重试';
+        onToast(message);
+        pushAppNotification({
+          title: '附件上传失败',
+          body: `${file.name}：${message}`,
+          category: 'attachment',
+          severity: 'critical',
+          dedupeKey: `attachment:upload:${file.name}`,
+        });
       } finally {
         setUploading(false);
       }
@@ -353,6 +389,12 @@ export function NoteEditor({
         closeLinkPopover();
       }
     },
+    onFocus: () => {
+      onFocusChangeRef.current?.(true);
+    },
+    onBlur: () => {
+      onFocusChangeRef.current?.(false);
+    },
     onTransaction: ({ editor: ed }) => {
       const canUndo = ed.can().undo();
       const canRedo = ed.can().redo();
@@ -374,11 +416,20 @@ export function NoteEditor({
     }
   }, [editor, editable]);
 
-  // Sync editor content only when switching to a different page
+  // Sync editor content when switching pages OR receiving an explicit remote sync revision
   useEffect(() => {
     if (!editor) return;
-    if (loadedPageIdRef.current === pageId) return;
+    const isPageSwitch = loadedPageIdRef.current !== pageId;
+    const isRemoteUpdate = loadedRemoteRevisionRef.current !== remoteRevision;
+    if (!isPageSwitch && !isRemoteUpdate) return;
+
+    const scrollContainer = !isPageSwitch
+      ? (containerRef.current?.closest('.overflow-y-auto') as HTMLElement | null)
+      : null;
+    const savedScrollTop = scrollContainer?.scrollTop ?? null;
+
     loadedPageIdRef.current = pageId;
+    loadedRemoteRevisionRef.current = remoteRevision;
     suppressOnUpdateRef.current = true;
     editor.commands.setContent(parseInitialContent(contentJson, contentText), {
       emitUpdate: false,
@@ -386,7 +437,13 @@ export function NoteEditor({
     suppressOnUpdateRef.current = false;
     setSlashState((s) => (s.open ? { ...s, open: false } : s));
     closeLinkPopover();
-  }, [editor, pageId, contentJson, contentText, closeLinkPopover]);
+
+    if (scrollContainer && savedScrollTop !== null) {
+      requestAnimationFrame(() => {
+        scrollContainer.scrollTop = savedScrollTop;
+      });
+    }
+  }, [editor, pageId, remoteRevision, contentJson, contentText, closeLinkPopover]);
 
   // Intercept clicks on links inside the editor on window capture phase so we run
   // strictly BEFORE document-level capture interceptors (e.g. Pake desktop WebView).
@@ -697,8 +754,22 @@ export function NoteEditor({
       await attachmentsApi.remove(att.id);
       setAttachments((prev) => prev.filter((item) => item.id !== att.id));
       onToast(`已删除附件「${att.filename}」`);
+      pushAppNotification({
+        title: '已删除附件',
+        body: att.filename,
+        category: 'attachment',
+        severity: 'success',
+      });
     } catch (err) {
-      onToast(err instanceof ApiError ? err.message : '删除附件失败');
+      const message = err instanceof ApiError ? err.message : '删除附件失败';
+      onToast(message);
+      pushAppNotification({
+        title: '删除附件失败',
+        body: `${att.filename}：${message}`,
+        category: 'attachment',
+        severity: 'critical',
+        dedupeKey: `attachment:delete:${att.id}`,
+      });
     }
   };
 

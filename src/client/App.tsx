@@ -4,6 +4,7 @@ import { authApi } from '@client/api/client';
 import { BrandLogo } from '@client/components/BrandLogo';
 import { LoginPage } from '@client/components/auth/LoginPage';
 import { DesktopWorkspace } from '@client/components/desktop/DesktopWorkspace';
+import { RemoteConflictModal } from '@client/components/modals/RemoteConflictModal';
 import { type MobileScreen, MobileWorkspace } from '@client/components/mobile/MobileWorkspace';
 import { QuickSearchModal } from '@client/components/search/QuickSearchModal';
 import { ForceChangePasswordModal } from '@client/components/security/ForceChangePasswordModal';
@@ -288,6 +289,16 @@ export function App() {
           onDataImported={() => workspace.reloadAll()}
           onRequireRelogin={handleRequireRelogin}
           onClose={() => setSettingsOpen(false)}
+          onToast={showToast}
+        />
+      )}
+
+      {user && workspace.remoteConflict && (
+        <RemoteConflictModal
+          conflict={workspace.remoteConflict}
+          localPage={workspace.activePage}
+          onLoadRemote={workspace.resolveConflictLoadRemote}
+          onKeepLocal={workspace.resolveConflictKeepLocal}
           onToast={showToast}
         />
       )}

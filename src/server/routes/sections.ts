@@ -4,7 +4,7 @@ import {
   reorderIdsSchema,
   updateSectionSchema,
 } from '../../shared/validators.js';
-import { type AppDeps, type AppEnv, jsonError } from '../context.js';
+import { type AppDeps, type AppEnv, emitWorkspaceEvent, jsonError } from '../context.js';
 import { createScopedDb } from '../db/scoped.js';
 import { createRequireAuth } from '../middleware/auth.js';
 import { unlinkUserAttachmentFiles } from './attachments.js';
@@ -39,6 +39,10 @@ export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
     if (!updated) {
       return jsonError(c, 404, 'NOT_FOUND', '分区或目标笔记本不存在');
     }
+    emitWorkspaceEvent(deps, c, 'section.changed', {
+      sectionId: updated.id,
+      notebookId: updated.notebookId,
+    });
     return c.json({ section: updated });
   });
 
@@ -64,6 +68,7 @@ export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
     if (attachmentPaths.length > 0) {
       unlinkUserAttachmentFiles(deps.config.uploadsDir, userId, attachmentPaths);
     }
+    emitWorkspaceEvent(deps, c, 'section.changed', { sectionId });
     return c.json({ ok: true });
   });
 
@@ -95,6 +100,12 @@ export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
     if (!page) {
       return jsonError(c, 404, 'NOT_FOUND', '目标分区或父页面不存在');
     }
+    emitWorkspaceEvent(deps, c, 'page.created', {
+      pageId: page.id,
+      sectionId: page.sectionId,
+      notebookId: page.notebookId,
+      updatedAt: page.updatedAt,
+    });
     return c.json({ page }, 201);
   });
 
@@ -106,12 +117,14 @@ export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 400, 'VALIDATION_ERROR', '排序参数不正确');
     }
 
+    const sectionId = c.req.param('secId');
     const scoped = createScopedDb(deps.db, c.get('user').id);
-    const ok = scoped.reorderPages(c.req.param('secId'), parsed.data.orderedIds);
+    const ok = scoped.reorderPages(sectionId, parsed.data.orderedIds);
     if (!ok) {
       return jsonError(c, 404, 'NOT_FOUND', '分区不存在');
     }
-    return c.json({ ok: true, pages: scoped.listPages(c.req.param('secId')) });
+    emitWorkspaceEvent(deps, c, 'pages.reordered', { sectionId });
+    return c.json({ ok: true, pages: scoped.listPages(sectionId) });
   });
 
   return router;

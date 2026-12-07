@@ -717,7 +717,7 @@ export class ScopedDatabase {
     return this.getPage(id);
   }
 
-  updatePage(
+  updatePageWithCheck(
     pageId: string,
     patch: {
       title?: string;
@@ -728,12 +728,25 @@ export class ScopedDatabase {
       sectionId?: string;
       parentPageId?: string | null;
       sortOrder?: number;
+      expectedUpdatedAt?: number;
     },
-  ): PageDetail | undefined {
+  ):
+    | { status: 'ok'; page: PageDetail; previousSectionId: string }
+    | { status: 'conflict'; serverPage: PageDetail }
+    | { status: 'not_found' } {
     const existing = this.db
       .prepare('SELECT * FROM pages WHERE id = ? AND user_id = ?')
       .get(pageId, this.userId) as unknown as PageRow | undefined;
-    if (!existing) return undefined;
+    if (!existing) return { status: 'not_found' };
+
+    if (
+      patch.expectedUpdatedAt !== undefined &&
+      existing.updated_at !== patch.expectedUpdatedAt
+    ) {
+      const serverPage = this.getPage(pageId);
+      if (!serverPage) return { status: 'not_found' };
+      return { status: 'conflict', serverPage };
+    }
 
     let targetSectionId = existing.section_id;
     let targetParentId = existing.parent_page_id;
@@ -742,7 +755,7 @@ export class ScopedDatabase {
       const targetSec = this.db
         .prepare('SELECT id FROM sections WHERE id = ? AND user_id = ?')
         .get(patch.sectionId, this.userId);
-      if (!targetSec) return undefined;
+      if (!targetSec) return { status: 'not_found' };
       targetSectionId = patch.sectionId;
       // Detach parent when moving across sections so hierarchy stays consistent
       targetParentId = null;
@@ -752,7 +765,7 @@ export class ScopedDatabase {
       if (patch.parentPageId === null) {
         targetParentId = null;
       } else {
-        if (patch.parentPageId === pageId) return undefined;
+        if (patch.parentPageId === pageId) return { status: 'not_found' };
         const parent = this.db
           .prepare(
             'SELECT id, parent_page_id FROM pages WHERE id = ? AND section_id = ? AND user_id = ? AND is_deleted = 0',
@@ -760,7 +773,7 @@ export class ScopedDatabase {
           .get(patch.parentPageId, targetSectionId, this.userId) as unknown as
           | { id: string; parent_page_id: string | null }
           | undefined;
-        if (!parent) return undefined;
+        if (!parent) return { status: 'not_found' };
         targetParentId = parent.parent_page_id ?? parent.id;
       }
     }
@@ -781,7 +794,8 @@ export class ScopedDatabase {
     const nextDeleted =
       patch.isDeleted !== undefined ? (patch.isDeleted ? 1 : 0) : existing.is_deleted;
     const nextSortOrder = patch.sortOrder ?? existing.sort_order;
-    const now = Date.now();
+    // Guarantee strictly monotonic updated_at so optimistic concurrency detects sub-ms writes
+    const now = Math.max(Date.now(), existing.updated_at + 1);
 
     this.db.exec('BEGIN');
     try {
@@ -826,7 +840,26 @@ export class ScopedDatabase {
       throw err;
     }
 
-    return this.getPage(pageId);
+    const updated = this.getPage(pageId);
+    if (!updated) return { status: 'not_found' };
+    return { status: 'ok', page: updated, previousSectionId: existing.section_id };
+  }
+
+  updatePage(
+    pageId: string,
+    patch: {
+      title?: string;
+      contentJson?: string;
+      contentText?: string;
+      isPinned?: boolean;
+      isDeleted?: boolean;
+      sectionId?: string;
+      parentPageId?: string | null;
+      sortOrder?: number;
+    },
+  ): PageDetail | undefined {
+    const result = this.updatePageWithCheck(pageId, patch);
+    return result.status === 'ok' ? result.page : undefined;
   }
 
   reorderPages(sectionId: string, orderedIds: string[]): boolean {

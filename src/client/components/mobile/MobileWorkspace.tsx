@@ -15,6 +15,8 @@ import {
   NotebookDialog,
   SectionDialog,
 } from '@client/components/modals/NoteModals';
+import { NotificationBell } from '@client/components/notifications/NotificationBell';
+import { pushAppNotification } from '@client/stores/notifications';
 import { type WorkspaceController, formatRelativeTime } from '@client/stores/useWorkspace';
 import { burstSparkles, triggerEntranceSheen } from '@client/utils/effects';
 import {
@@ -87,7 +89,23 @@ export function MobileWorkspace({
     activeSection,
     activePage,
     syncStatus,
+    remoteRevision,
+    attachmentRevision,
+    setEditorActive,
   } = workspace;
+
+  // Report mobile edit mode as an active editing state for conservative remote-update prompts
+  useEffect(() => {
+    setEditorActive('mobile-edit', screen === 'editor' && mobileEditing);
+    return () => setEditorActive('mobile-edit', false);
+  }, [screen, mobileEditing, setEditorActive]);
+
+  // If the open page disappears remotely (e.g. deleted on another device), return to pages list
+  useEffect(() => {
+    if (screen === 'editor' && !activePage) {
+      onScreenChange('pages');
+    }
+  }, [screen, activePage, onScreenChange]);
 
   // Default to read-only when opening any existing page on mobile; stay in edit mode for newly created pages
   useEffect(() => {
@@ -184,13 +202,27 @@ export function MobileWorkspace({
       downloadTextFile(filename, mdDoc);
       burstSparkles(e, softGlow);
       onToast(`✦ 已导出「${filename}」`);
+      pushAppNotification({
+        title: '已导出 Markdown',
+        body: filename,
+        category: 'backup',
+        severity: 'success',
+      });
     } catch {
       onToast('导出 Markdown 失败');
+      pushAppNotification({
+        title: '导出 Markdown 失败',
+        body: '生成或下载页面 Markdown 文件时出错，请重试',
+        category: 'backup',
+        severity: 'critical',
+        dedupeKey: `backup:md:${target.id}`,
+      });
     }
   };
 
   const renderTopRightActions = () => (
     <div className="flex items-center gap-2 shrink-0">
+      <NotificationBell variant="mobile" />
       <button
         type="button"
         onClick={onOpenSearch}
@@ -757,6 +789,8 @@ export function MobileWorkspace({
               pageId={activePage.id}
               contentJson={activePage.contentJson}
               contentText={activePage.contentText}
+              remoteRevision={remoteRevision}
+              attachmentRevision={attachmentRevision}
               variant="mobile"
               softGlow={softGlow}
               editable={mobileEditing}

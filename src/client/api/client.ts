@@ -32,8 +32,30 @@ export class ApiError extends Error {
   }
 }
 
+const CLIENT_ID_HEADER = 'X-AirNote-Client-Id';
+
+function createTabClientId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `client_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+}
+
+const TAB_CLIENT_ID = createTabClientId();
+
+export function getClientId(): string {
+  return TAB_CLIENT_ID;
+}
+
+export const eventsApi = {
+  getStreamUrl(): string {
+    return `/api/events?clientId=${encodeURIComponent(TAB_CLIENT_ID)}`;
+  },
+};
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
+  headers.set(CLIENT_ID_HEADER, TAB_CLIENT_ID);
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
@@ -201,6 +223,7 @@ export const adminApi = {
 
     const res = await fetch('/api/admin/data/import', {
       method: 'POST',
+      headers: { [CLIENT_ID_HEADER]: TAB_CLIENT_ID },
       body: form,
       credentials: 'include',
     });
@@ -347,6 +370,7 @@ export const notesApi = {
       sectionId?: string;
       parentPageId?: string | null;
       sortOrder?: number;
+      expectedUpdatedAt?: number;
     },
   ): Promise<{ page: PageDetail }> {
     return request(`/api/pages/${encodeURIComponent(pageId)}`, {
@@ -399,6 +423,7 @@ export const attachmentsApi = {
     form.append('file', file);
     const res = await fetch(`/api/pages/${encodeURIComponent(pageId)}/attachments`, {
       method: 'POST',
+      headers: { [CLIENT_ID_HEADER]: TAB_CLIENT_ID },
       body: form,
       credentials: 'include',
     });

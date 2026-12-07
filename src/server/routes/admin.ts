@@ -147,6 +147,10 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       throw err;
     }
 
+    if (parsed.data.status === 'disabled') {
+      deps.eventHub?.disconnectUser(targetId);
+    }
+
     writeAuditLog(deps.db, {
       actorId: admin.id,
       action: parsed.data.status === 'disabled' ? 'admin_disable_user' : 'admin_enable_user',
@@ -185,6 +189,8 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       deps.db.exec('ROLLBACK');
       throw err;
     }
+
+    deps.eventHub?.disconnectUser(targetId);
 
     const admin = c.get('user');
     writeAuditLog(deps.db, {
@@ -262,6 +268,8 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       deps.db.exec('ROLLBACK');
       throw err;
     }
+
+    deps.eventHub?.disconnectUser(targetId);
 
     // Remove user's isolated upload directory on disk
     const uploadsRoot = path.resolve(deps.config.uploadsDir);

@@ -343,6 +343,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
     const ip = c.get('clientIp');
 
     deps.db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId);
+    deps.eventHub?.disconnectSession(sessionId);
     clearSessionCookie(c, deps.config);
 
     writeAuditLog(deps.db, {

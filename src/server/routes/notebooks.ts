@@ -5,7 +5,7 @@ import {
   reorderIdsSchema,
   updateNotebookSchema,
 } from '../../shared/validators.js';
-import { type AppDeps, type AppEnv, jsonError } from '../context.js';
+import { type AppDeps, type AppEnv, emitWorkspaceEvent, jsonError } from '../context.js';
 import { createScopedDb } from '../db/scoped.js';
 import { createRequireAuth } from '../middleware/auth.js';
 import { unlinkUserAttachmentFiles } from './attachments.js';
@@ -37,6 +37,7 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
 
     const scoped = createScopedDb(deps.db, c.get('user').id);
     const result = scoped.createNotebook(parsed.data);
+    emitWorkspaceEvent(deps, c, 'notebook.changed', { notebookId: result.notebook.id });
     return c.json(result, 201);
   });
 
@@ -50,6 +51,7 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
 
     const scoped = createScopedDb(deps.db, c.get('user').id);
     scoped.reorderNotebooks(parsed.data.orderedIds);
+    emitWorkspaceEvent(deps, c, 'notebook.changed');
     return c.json({ ok: true, notebooks: scoped.listNotebooks() });
   });
 
@@ -71,6 +73,7 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
     if (!updated) {
       return jsonError(c, 404, 'NOT_FOUND', '笔记本不存在');
     }
+    emitWorkspaceEvent(deps, c, 'notebook.changed', { notebookId: updated.id });
     return c.json({ notebook: updated });
   });
 
@@ -97,6 +100,7 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
     if (attachmentPaths.length > 0) {
       unlinkUserAttachmentFiles(deps.config.uploadsDir, userId, attachmentPaths);
     }
+    emitWorkspaceEvent(deps, c, 'notebook.changed', { notebookId });
     return c.json({ ok: true });
   });
 
@@ -128,6 +132,10 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
     if (!section) {
       return jsonError(c, 404, 'NOT_FOUND', '目标笔记本不存在');
     }
+    emitWorkspaceEvent(deps, c, 'section.changed', {
+      sectionId: section.id,
+      notebookId: section.notebookId,
+    });
     return c.json({ section }, 201);
   });
 
@@ -139,12 +147,14 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 400, 'VALIDATION_ERROR', '排序参数不正确');
     }
 
+    const notebookId = c.req.param('nbId');
     const scoped = createScopedDb(deps.db, c.get('user').id);
-    const ok = scoped.reorderSections(c.req.param('nbId'), parsed.data.orderedIds);
+    const ok = scoped.reorderSections(notebookId, parsed.data.orderedIds);
     if (!ok) {
       return jsonError(c, 404, 'NOT_FOUND', '笔记本不存在');
     }
-    return c.json({ ok: true, sections: scoped.listSections(c.req.param('nbId')) });
+    emitWorkspaceEvent(deps, c, 'section.changed', { notebookId });
+    return c.json({ ok: true, sections: scoped.listSections(notebookId) });
   });
 
   return router;

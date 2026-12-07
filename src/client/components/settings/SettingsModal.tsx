@@ -3,6 +3,7 @@ import type { AdminUserItem, AuditLogItem, AuthUser, UserRole } from '@shared/ty
 import { ApiError, adminApi } from '@client/api/client';
 import { BrandLogo } from '@client/components/BrandLogo';
 import { SecuritySettingsPanel } from '@client/components/security/SecurityModal';
+import { pushAppNotification } from '@client/stores/notifications';
 import { burstSparkles } from '@client/utils/effects';
 import { downloadBlob } from '@client/utils/markdown';
 import type { ResolvedTheme, ThemeMode } from '@client/utils/theme';
@@ -269,8 +270,22 @@ export function SettingsModal({
       downloadBlob(filename, blob);
       burstSparkles(evt, softGlow);
       onToast(`✦ 已导出应用专用备份「${filename}」`);
+      pushAppNotification({
+        title: '已导出应用专用备份',
+        body: filename,
+        category: 'backup',
+        severity: 'success',
+      });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '导出数据失败');
+      const message = err instanceof ApiError ? err.message : '导出数据失败';
+      setError(message);
+      pushAppNotification({
+        title: '导出备份失败',
+        body: message,
+        category: 'backup',
+        severity: 'critical',
+        dedupeKey: 'backup:export',
+      });
     } finally {
       setExporting(false);
     }
@@ -322,20 +337,38 @@ export function SettingsModal({
       });
 
       if (res.requiresRelogin) {
-        onRequireRelogin(
-          `✦ 系统已重新初始化并导入数据（${res.stats.users} 位成员，${res.stats.pages} 篇页面），请使用新管理员账号登录`,
-        );
+        const msg = `系统已重新初始化并导入数据（${res.stats.users} 位成员，${res.stats.pages} 篇页面），请使用新管理员账号登录`;
+        pushAppNotification({
+          title: '覆盖导入完成',
+          body: msg,
+          category: 'backup',
+          severity: 'success',
+        });
+        onRequireRelogin(`✦ ${msg}`);
         return;
       }
 
       await onDataImported();
       setImportFile(null);
       setImportMode(null);
-      onToast(
-        `✦ 合并导入完成：新增 ${res.stats.users} 位成员、${res.stats.notebooks} 本笔记本、${res.stats.pages} 篇页面`,
-      );
+      const summary = `新增 ${res.stats.users} 位成员、${res.stats.notebooks} 本笔记本、${res.stats.pages} 篇页面`;
+      onToast(`✦ 合并导入完成：${summary}`);
+      pushAppNotification({
+        title: '合并导入完成',
+        body: summary,
+        category: 'backup',
+        severity: 'success',
+      });
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '导入数据失败，请检查文件或验证信息');
+      const message = err instanceof ApiError ? err.message : '导入数据失败，请检查文件或验证信息';
+      setError(message);
+      pushAppNotification({
+        title: '导入备份失败',
+        body: message,
+        category: 'backup',
+        severity: 'critical',
+        dedupeKey: 'backup:import',
+      });
     } finally {
       setImporting(false);
     }

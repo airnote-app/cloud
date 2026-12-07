@@ -129,4 +129,5 @@ export const updatePageSchema = z.object({
   sectionId: z.string().min(1).optional(),
   parentPageId: z.string().min(1).nullable().optional(),
   sortOrder: z.number().int().min(0).optional(),
+  expectedUpdatedAt: z.number().int().positive().optional(),
 });

@@ -1,8 +1,15 @@
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { DatabaseSync } from 'node:sqlite';
-import type { AuthUser, UserRole, UserStatus } from '../shared/types.js';
+import type {
+  AuthUser,
+  UserRole,
+  UserStatus,
+  WorkspaceEvent,
+  WorkspaceEventType,
+} from '../shared/types.js';
 import type { AppConfig } from './config.js';
+import type { WorkspaceEventHub } from './realtime/event-hub.js';
 import type { DualDimensionRateLimiter } from './security/rate-limit.js';
 
 export interface UserRow {
@@ -24,6 +31,29 @@ export interface AppDeps {
   db: DatabaseSync;
   config: AppConfig;
   rateLimiter: DualDimensionRateLimiter;
+  eventHub?: WorkspaceEventHub;
+}
+
+export const CLIENT_ID_HEADER = 'x-airnote-client-id';
+
+export function getSourceClientId(c: Context): string | null {
+  const raw = c.req.header(CLIENT_ID_HEADER)?.trim();
+  if (!raw) return null;
+  return raw.slice(0, 64);
+}
+
+export function emitWorkspaceEvent(
+  deps: AppDeps,
+  c: Context<AppEnv>,
+  type: WorkspaceEventType,
+  extra: Omit<WorkspaceEvent, 'type' | 'sourceClientId' | 'timestamp'> = {},
+): void {
+  deps.eventHub?.publish(c.get('user').id, {
+    type,
+    sourceClientId: getSourceClientId(c),
+    timestamp: Date.now(),
+    ...extra,
+  });
 }
 
 export interface AppEnv {

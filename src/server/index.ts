@@ -2,11 +2,13 @@ import { serve } from '@hono/node-server';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
 import { initDatabase, purgeExpiredAuthState } from './db/client.js';
+import { WorkspaceEventHub } from './realtime/event-hub.js';
 import { DualDimensionRateLimiter } from './security/rate-limit.js';
 
 const config = loadConfig();
 const db = initDatabase(config.dbPath, config.uploadsDir);
 const rateLimiter = new DualDimensionRateLimiter();
+const eventHub = new WorkspaceEventHub();
 
 // Initial & hourly expired session/challenge cleanup
 purgeExpiredAuthState(db);
@@ -19,7 +21,7 @@ const cleanupTimer = setInterval(() => {
 }, 60 * 60 * 1000);
 cleanupTimer.unref();
 
-const app = createApp({ db, config, rateLimiter });
+const app = createApp({ db, config, rateLimiter, eventHub });
 
 const server = serve(
   {
@@ -49,6 +51,7 @@ server.on('error', (err: NodeJS.ErrnoException) => {
 
 function shutdown() {
   clearInterval(cleanupTimer);
+  eventHub.closeAll();
   server.close(() => {
     db.close();
     process.exit(0);
