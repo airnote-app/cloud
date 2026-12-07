@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import * as OTPAuth from 'otpauth';
 import QRCode from 'qrcode';
-import { hashPassword, verifyPassword } from './password.js';
+import type { PasswordHasher } from './password.js';
 
 const TOTP_ISSUER = 'AirNote';
 const TOTP_PERIOD = 30;
@@ -37,7 +37,9 @@ export async function generateTotpSetup(username: string): Promise<TotpSetupData
   const secret = secretObj.base32;
   const totp = createTotpInstance(username, secret);
   const otpauthUri = totp.toString();
-  const qrCodeDataUrl = await QRCode.toDataURL(otpauthUri, {
+  // SVG 二维码：无需 PNG/zlib 编码，Node 与 Workers 均轻量可用
+  const svg = await QRCode.toString(otpauthUri, {
+    type: 'svg',
     width: 220,
     margin: 2,
     color: {
@@ -45,6 +47,7 @@ export async function generateTotpSetup(username: string): Promise<TotpSetupData
       light: '#FFFFFF',
     },
   });
+  const qrCodeDataUrl = `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
 
   return {
     secret,
@@ -106,6 +109,7 @@ function generateSingleRecoveryCode(): string {
 }
 
 export async function generateRecoveryCodes(
+  hasher: PasswordHasher,
   count = 8,
 ): Promise<{ rawCodes: string[]; hashedCodes: string[] }> {
   const rawSet = new Set<string>();
@@ -114,12 +118,13 @@ export async function generateRecoveryCodes(
   }
   const rawCodes = Array.from(rawSet);
   const hashedCodes = await Promise.all(
-    rawCodes.map((code) => hashPassword(normalizeRecoveryCode(code))),
+    rawCodes.map((code) => hasher.hashRecoveryCode(normalizeRecoveryCode(code))),
   );
   return { rawCodes, hashedCodes };
 }
 
 export async function matchRecoveryCode(
+  hasher: PasswordHasher,
   inputCode: string,
   candidates: Array<{ id: string; code_hash: string }>,
 ): Promise<string | null> {
@@ -127,7 +132,7 @@ export async function matchRecoveryCode(
   if (normalized.length < 8) return null;
 
   for (const candidate of candidates) {
-    const ok = await verifyPassword(candidate.code_hash, normalized);
+    const ok = await hasher.verifyRecoveryCode(candidate.code_hash, normalized);
     if (ok) {
       return candidate.id;
     }

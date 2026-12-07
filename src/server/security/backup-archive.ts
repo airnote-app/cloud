@@ -91,6 +91,20 @@ const exportedAuditLogSchema = z.object({
 const exportedFileSchema = z.object({
   storagePath: z.string().min(1),
   dataBase64: z.string(),
+  /** 分卷导出时附带，用于在目标实例按附件 ID 定位归属（合并导入会重映射 storage_path） */
+  attachmentId: z.string().min(1).optional(),
+});
+
+/**
+ * 分卷信息（v0.4+）：附件总量超过单包上限（Cloudflare 默认 30 MB）时，
+ * 第 1 卷为 kind=data（全部表、无附件），后续卷为 kind=files（仅附件二进制）。
+ * 缺省表示传统整包备份。
+ */
+const archiveVolumeSchema = z.object({
+  index: z.number().int().min(1),
+  total: z.number().int().min(1),
+  kind: z.enum(['data', 'files']),
+  setId: z.string().min(1),
 });
 
 export const airNoteArchivePayloadSchema = z.object({
@@ -107,6 +121,7 @@ export const airNoteArchivePayloadSchema = z.object({
     audit_logs: z.array(exportedAuditLogSchema),
   }),
   files: z.array(exportedFileSchema),
+  volume: archiveVolumeSchema.optional(),
 });
 
 export type AirNoteArchivePayload = z.infer<typeof airNoteArchivePayloadSchema>;

@@ -1,25 +1,9 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { Hono } from 'hono';
 import { updatePageSchema } from '../../shared/validators.js';
 import { type AppDeps, type AppEnv, emitWorkspaceEvent, jsonError } from '../context.js';
 import { createScopedDb } from '../db/scoped.js';
 import { createRequireAuth } from '../middleware/auth.js';
 import { attachPageAttachmentRoutes } from './attachments.js';
-
-function unlinkAttachmentFiles(uploadsDir: string, userId: string, storagePaths: string[]): void {
-  const userDir = path.resolve(uploadsDir, path.basename(userId));
-  for (const rel of storagePaths) {
-    const full = path.resolve(uploadsDir, rel);
-    if (full.startsWith(`${userDir}${path.sep}`) && fs.existsSync(full)) {
-      try {
-        fs.unlinkSync(full);
-      } catch {
-        // ignore missing file
-      }
-    }
-  }
-}
 
 export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
@@ -41,7 +25,7 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
   });
 
   // DELETE /api/pages/trash/empty
-  router.delete('/trash/empty', (c) => {
+  router.delete('/trash/empty', async (c) => {
     const userId = c.get('user').id;
     const attachmentPaths = (
       deps.db
@@ -55,7 +39,7 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
 
     const scoped = createScopedDb(deps.db, userId);
     const deletedCount = scoped.emptyTrash();
-    unlinkAttachmentFiles(deps.config.uploadsDir, userId, attachmentPaths);
+    await deps.storage.deleteMany(userId, attachmentPaths);
     emitWorkspaceEvent(deps, c, 'workspace.reload');
     return c.json({ ok: true, deletedCount });
   });
@@ -119,7 +103,7 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
   });
 
   // DELETE /api/pages/:id (?permanent=true for hard delete from trash)
-  router.delete('/:id', (c) => {
+  router.delete('/:id', async (c) => {
     const userId = c.get('user').id;
     const pageId = c.req.param('id');
     const permanent = c.req.query('permanent') === 'true';
@@ -140,7 +124,7 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 404, 'NOT_FOUND', '页面不存在');
     }
     if (permanent && attachmentPaths.length > 0) {
-      unlinkAttachmentFiles(deps.config.uploadsDir, userId, attachmentPaths);
+      await deps.storage.deleteMany(userId, attachmentPaths);
     }
     emitWorkspaceEvent(deps, c, 'page.deleted', {
       pageId,

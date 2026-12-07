@@ -15,6 +15,11 @@ export interface AppConfig {
   trustProxy: boolean;
   desktopDownloadUrl: string | null;
   desktopReleasePath: string;
+  /**
+   * 单次整包 .airnote 导出允许携带的附件总字节数；超过时改为分卷导出。
+   * Node 默认不限制（null），Cloudflare 默认 30 MB（Workers 内存上限 128 MB）。
+   */
+  maxBackupAttachmentBytes?: number | null;
 }
 
 function loadDotEnvIfPresent(): void {

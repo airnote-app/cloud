@@ -2,13 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { DatabaseSync } from 'node:sqlite';
+import type { NodeSqliteDb } from '../src/server/adapters/db/node-sqlite.js';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createApp } from '../src/server/app.js';
+import { createNodeApp as createApp } from '../src/server/node-app.js';
 import { loadConfig } from '../src/server/config.js';
 import { initDatabase } from '../src/server/db/client.js';
 import { generateId } from '../src/server/security/crypto.js';
-import { hashPassword } from '../src/server/security/password.js';
+import { hashPassword } from '../src/server/security/password-argon2.js';
 import { DualDimensionRateLimiter } from '../src/server/security/rate-limit.js';
 
 function extractSessionCookie(res: Response): string {
@@ -19,7 +19,7 @@ function extractSessionCookie(res: Response): string {
 }
 
 describe('AirNote Phase 3 — SQLite FTS5 Search & Isolated Attachments', () => {
-  let db: DatabaseSync;
+  let db: NodeSqliteDb;
   let uploadsDir: string;
   let app: ReturnType<typeof createApp>;
   let aliceId: string;

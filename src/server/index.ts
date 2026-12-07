@@ -1,5 +1,5 @@
 import { serve } from '@hono/node-server';
-import { createApp } from './app.js';
+import { createNodeApp } from './node-app.js';
 import { loadConfig } from './config.js';
 import { initDatabase, purgeExpiredAuthState } from './db/client.js';
 import { WorkspaceEventHub } from './realtime/event-hub.js';
@@ -15,13 +15,14 @@ purgeExpiredAuthState(db);
 const cleanupTimer = setInterval(() => {
   try {
     purgeExpiredAuthState(db);
+    rateLimiter.purgeExpired();
   } catch (err) {
     console.error('[AirNote] Cleanup error:', err);
   }
 }, 60 * 60 * 1000);
 cleanupTimer.unref();
 
-const app = createApp({ db, config, rateLimiter, eventHub });
+const app = createNodeApp({ db, config, rateLimiter, eventHub });
 
 const server = serve(
   {

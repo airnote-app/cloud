@@ -2,11 +2,13 @@ import { Hono } from 'hono';
 import {
   changePasswordSchema,
   loginSchema,
+  setupAdminSchema,
   totpConfirmSchema,
   totpDisableSchema,
   verify2faSchema,
 } from '../../shared/validators.js';
 import { type AppDeps, type AppEnv, type UserRow, jsonError, mapUserRow } from '../context.js';
+import { seedWelcomeWorkspaceForUser } from '../db/welcome-seed.js';
 import {
   clearSessionCookie,
   createRequireAuth,
@@ -20,7 +22,6 @@ import {
   generateToken,
   hashToken,
 } from '../security/crypto.js';
-import { hashPassword, verifyPassword } from '../security/password.js';
 import {
   generateRecoveryCodes,
   generateTotpSetup,
@@ -67,6 +68,113 @@ function createSessionForUser(
 export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
   const requireAuth = createRequireAuth(deps);
+
+  // GET /api/auth/setup-status
+  router.get('/setup-status', (c) => {
+    c.header('Cache-Control', 'no-store');
+    const row = deps.db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as
+      | { cnt: number }
+      | undefined;
+    return c.json({ initialized: Number(row?.cnt ?? 0) > 0 });
+  });
+
+  // POST /api/auth/setup — 仅当系统尚未初始化（users 表为空）时允许在应用端创建首位超级管理员
+  router.post('/setup', async (c) => {
+    const ip = c.get('clientIp');
+
+    const limit = deps.rateLimiter.check('setup', ip, 'initial_setup');
+    if (!limit.allowed) {
+      return jsonError(
+        c,
+        429,
+        'RATE_LIMITED',
+        `请求过于频繁，请 ${Math.ceil(limit.retryAfterSeconds / 60)} 分钟后再试`,
+        { retryAfterSeconds: limit.retryAfterSeconds },
+      );
+    }
+
+    // Fast pre-check before Argon2id hashing to prevent CPU DoS once initialized
+    const existingAny = deps.db.prepare('SELECT 1 FROM users LIMIT 1').get();
+    if (existingAny) {
+      deps.rateLimiter.recordFailure('setup', ip, 'initial_setup');
+      return jsonError(c, 403, 'ALREADY_INITIALIZED', '系统已完成初始化，请直接使用账号登录');
+    }
+
+    const body = await c.req.json().catch(() => null);
+    const parsed = setupAdminSchema.safeParse(body);
+    if (!parsed.success) {
+      return jsonError(
+        c,
+        400,
+        'VALIDATION_ERROR',
+        parsed.error.issues[0]?.message || '管理员信息格式不正确',
+      );
+    }
+
+    const { username, displayName, password } = parsed.data;
+    const passwordHash = await deps.passwordHasher.hash(password);
+    const id = generateId();
+    const now = Date.now();
+    const rawSession = generateToken(32);
+    const sessionTokenHash = hashToken(rawSession);
+    const sessionExpiresAt = now + deps.config.sessionTtlDays * 24 * 60 * 60 * 1000;
+    const userAgent = c.req.header('user-agent') ?? null;
+
+    let alreadyInitialized = false;
+    deps.db.transaction(() => {
+      const countRow = deps.db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as
+        | { cnt: number }
+        | undefined;
+      if (Number(countRow?.cnt ?? 0) > 0) {
+        alreadyInitialized = true;
+      } else {
+        deps.db
+          .prepare(
+            `INSERT INTO users (
+               id, username, display_name, password_hash, role, status,
+               totp_enabled, must_change_password, created_at, last_login_at
+             ) VALUES (?, ?, ?, ?, 'admin', 'active', 0, 0, ?, ?)`,
+          )
+          .run(id, username, displayName, passwordHash, now, now);
+
+        seedWelcomeWorkspaceForUser(deps.db, id, 'admin', now);
+
+        deps.db
+          .prepare(
+            `INSERT INTO sessions (id, user_id, token_hash, user_agent, ip_address, expires_at, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(generateId(), id, sessionTokenHash, userAgent, ip, sessionExpiresAt, now);
+
+        writeAuditLog(deps.db, {
+          actorId: id,
+          action: 'web_init_admin',
+          targetInfo: `username=${username}`,
+          ipAddress: ip,
+        });
+      }
+    });
+
+    if (alreadyInitialized) {
+      deps.rateLimiter.recordFailure('setup', ip, 'initial_setup');
+      return jsonError(c, 403, 'ALREADY_INITIALIZED', '系统已完成初始化，请直接使用账号登录');
+    }
+
+    deps.rateLimiter.recordSuccess('setup', ip, 'initial_setup');
+    setSessionCookie(c, rawSession, deps.config);
+
+    const freshUser = deps.db
+      .prepare('SELECT * FROM users WHERE id = ?')
+      .get(id) as unknown as UserRow;
+
+    return c.json(
+      {
+        status: 'authenticated' as const,
+        user: mapUserRow(freshUser),
+      },
+      201,
+    );
+  });
 
   // POST /api/auth/login
   router.post('/login', async (c) => {
@@ -124,7 +232,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 403, 'ACCOUNT_DISABLED', '该账号已被管理员停用，请联系管理员');
     }
 
-    const passwordValid = await verifyPassword(userRow.password_hash, password);
+    const passwordValid = await deps.passwordHasher.verify(userRow.password_hash, password);
     if (!passwordValid) {
       deps.rateLimiter.recordFailure('login', ip, username);
       writeAuditLog(deps.db, {
@@ -137,6 +245,19 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
     }
 
     deps.rateLimiter.recordSuccess('login', ip, username);
+
+    // 跨运行时迁移：密码验证成功后把旧格式哈希透明升级为当前运行时的首选格式
+    // （NAS→Cloudflare：$argon2id$ → $pbkdf2-sha256$；Cloudflare→NAS：反之）
+    if (deps.passwordHasher.needsRehash?.(userRow.password_hash)) {
+      try {
+        const upgraded = await deps.passwordHasher.hash(password);
+        deps.db
+          .prepare('UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ?')
+          .run(upgraded, userRow.id, userRow.password_hash);
+      } catch (err) {
+        console.error('[AirNote] password rehash failed:', err instanceof Error ? err.name : 'unknown');
+      }
+    }
 
     // If 2FA is enabled, issue short-lived 5-min challenge token
     if (userRow.totp_enabled === 1 && userRow.totp_secret_enc) {
@@ -252,7 +373,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         .prepare('SELECT id, code_hash FROM recovery_codes WHERE user_id = ? AND used_at IS NULL')
         .all(userRow.id) as Array<{ id: string; code_hash: string }>;
 
-      const matchedId = await matchRecoveryCode(code, candidates);
+      const matchedId = await matchRecoveryCode(deps.passwordHasher, code, candidates);
       if (matchedId) {
         const res = deps.db
           .prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL')
@@ -390,12 +511,12 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 404, 'USER_NOT_FOUND', '用户不存在');
     }
 
-    const ok = await verifyPassword(userRow.password_hash, currentPassword);
+    const ok = await deps.passwordHasher.verify(userRow.password_hash, currentPassword);
     if (!ok) {
       return jsonError(c, 401, 'INVALID_PASSWORD', '当前密码不正确');
     }
 
-    const newHash = await hashPassword(newPassword);
+    const newHash = await deps.passwordHasher.hash(newPassword);
     deps.db
       .prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?')
       .run(newHash, user.id);
@@ -502,10 +623,9 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 400, 'INVALID_TOTP_CODE', '6 位动态验证码不正确，请核对手机时间后重试');
     }
 
-    const { rawCodes, hashedCodes } = await generateRecoveryCodes(8);
+    const { rawCodes, hashedCodes } = await generateRecoveryCodes(deps.passwordHasher, 8);
 
-    deps.db.exec('BEGIN');
-    try {
+    deps.db.transaction(() => {
       deps.db
         .prepare(
           `UPDATE users
@@ -525,12 +645,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       deps.db
         .prepare('UPDATE auth_challenges SET consumed_at = ? WHERE id = ?')
         .run(now, challenge.id);
-
-      deps.db.exec('COMMIT');
-    } catch (err) {
-      deps.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     writeAuditLog(deps.db, {
       actorId: user.id,
@@ -571,7 +686,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
 
     let verified = false;
     if (parsed.data.currentPassword) {
-      verified = await verifyPassword(userRow.password_hash, parsed.data.currentPassword);
+      verified = await deps.passwordHasher.verify(userRow.password_hash, parsed.data.currentPassword);
     } else if (parsed.data.totpCode && userRow.totp_secret_enc) {
       const secretBase32 = decryptSecret(userRow.totp_secret_enc, deps.config.masterKey);
       const check = verifyTotpCode(
@@ -587,8 +702,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       return jsonError(c, 401, 'VERIFICATION_FAILED', '身份验证未通过，无法关闭 2FA');
     }
 
-    deps.db.exec('BEGIN');
-    try {
+    deps.db.transaction(() => {
       deps.db
         .prepare(
           'UPDATE users SET totp_enabled = 0, totp_secret_enc = NULL, totp_last_step = NULL WHERE id = ?',
@@ -598,11 +712,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       deps.db
         .prepare("DELETE FROM auth_challenges WHERE user_id = ? AND kind = 'totp_setup'")
         .run(user.id);
-      deps.db.exec('COMMIT');
-    } catch (err) {
-      deps.db.exec('ROLLBACK');
-      throw err;
-    }
+    });
 
     writeAuditLog(deps.db, {
       actorId: user.id,

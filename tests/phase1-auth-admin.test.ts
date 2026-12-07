@@ -1,13 +1,13 @@
 import crypto from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { NodeSqliteDb } from '../src/server/adapters/db/node-sqlite.js';
 import * as OTPAuth from 'otpauth';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createApp } from '../src/server/app.js';
+import { createNodeApp as createApp } from '../src/server/node-app.js';
 import { loadConfig } from '../src/server/config.js';
 import { initDatabase } from '../src/server/db/client.js';
 import { createScopedDb } from '../src/server/db/scoped.js';
 import { generateId } from '../src/server/security/crypto.js';
-import { hashPassword } from '../src/server/security/password.js';
+import { hashPassword } from '../src/server/security/password-argon2.js';
 import { DualDimensionRateLimiter } from '../src/server/security/rate-limit.js';
 import { verifyTotpCode } from '../src/server/security/totp.js';
 
@@ -33,7 +33,7 @@ function generateCurrentTotp(username: string, secretBase32: string, timestamp?:
 }
 
 describe('AirNote Phase 1 — Auth, 2FA, Rate Limit & Admin Console', () => {
-  let db: DatabaseSync;
+  let db: NodeSqliteDb;
   let app: ReturnType<typeof createApp>;
   let rateLimiter: DualDimensionRateLimiter;
 
@@ -192,7 +192,7 @@ describe('AirNote Phase 1 — Auth, 2FA, Rate Limit & Admin Console', () => {
     const setup = await setupRes.json();
     expect(setup.secret).toBeTruthy();
     expect(setup.otpauthUri).toContain('otpauth://totp/');
-    expect(setup.qrCodeDataUrl).toMatch(/^data:image\/png;base64,/);
+    expect(setup.qrCodeDataUrl).toMatch(/^data:image\/svg\+xml;base64,/);
 
     // Step 2: Confirm with valid TOTP code
     const code = generateCurrentTotp('admin@airnote.local', setup.secret);
@@ -408,5 +408,219 @@ describe('AirNote Phase 1 — Auth, 2FA, Rate Limit & Admin Console', () => {
     expect(scopedA.getNotebook(nbId)).toBeTruthy();
     expect(scopedB.getNotebook(nbId)).toBeUndefined();
     expect(scopedB.listNotebooks()).toHaveLength(0);
+  });
+});
+
+describe('AirNote First-Run Web Admin Setup', () => {
+  let db: NodeSqliteDb;
+  let app: ReturnType<typeof createApp>;
+  let rateLimiter: DualDimensionRateLimiter;
+
+  beforeEach(() => {
+    db = initDatabase(':memory:');
+    rateLimiter = new DualDimensionRateLimiter({ maxFailures: 5, lockoutMs: 60_000 });
+    const config = loadConfig({
+      dbPath: ':memory:',
+      nodeEnv: 'test',
+      masterKey: crypto.randomBytes(32),
+      cookieSecure: false,
+    });
+    app = createApp({ db, config, rateLimiter });
+  });
+
+  afterEach(() => {
+    db.close();
+  });
+
+  it('reports initialized=false on empty DB, initializes admin via Web setup, and permanently closes setup afterward', async () => {
+    // 1. Empty DB reports initialized=false on both /api/portal and /api/auth/setup-status
+    const portalBefore = await app.request('/api/portal');
+    expect(portalBefore.status).toBe(200);
+    const portalBeforeJson = await portalBefore.json();
+    expect(portalBeforeJson.initialized).toBe(false);
+
+    const statusBefore = await app.request('/api/auth/setup-status');
+    expect(statusBefore.status).toBe(200);
+    expect(await statusBefore.json()).toEqual({ initialized: false });
+
+    // 2. CSRF protection still applies to /api/auth/setup
+    const csrfBlocked = await app.request('http://localhost:3100/api/auth/setup', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        host: 'localhost:3100',
+        origin: 'https://evil.example.com',
+      },
+      body: JSON.stringify({
+        username: 'admin@airnote.local',
+        displayName: '管理员',
+        password: 'StrongPassword!123',
+      }),
+    });
+    expect(csrfBlocked.status).toBe(403);
+
+    // 3. Invalid payload returns 400 and leaves DB uninitialized
+    const invalidRes = await app.request('/api/auth/setup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'admin@airnote.local',
+        displayName: '管理员',
+        password: '123',
+      }),
+    });
+    expect(invalidRes.status).toBe(400);
+
+    // 4. Valid setup creates first admin, sets session cookie, and logs web_init_admin audit record
+    const setupRes = await app.request('/api/auth/setup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'admin@airnote.local',
+        displayName: '超级管理员',
+        password: 'StrongPassword!123',
+      }),
+    });
+    expect(setupRes.status).toBe(201);
+    const setupJson = await setupRes.json();
+    expect(setupJson.status).toBe('authenticated');
+    expect(setupJson.user.username).toBe('admin@airnote.local');
+    expect(setupJson.user.displayName).toBe('超级管理员');
+    expect(setupJson.user.role).toBe('admin');
+    expect(setupJson.user.mustChangePassword).toBe(false);
+
+    const adminCookie = extractSessionCookie(setupRes);
+
+    // Session cookie immediately grants access to /api/auth/me and seeded welcome page
+    const meRes = await app.request('/api/auth/me', { headers: { cookie: adminCookie } });
+    expect(meRes.status).toBe(200);
+
+    const nbRes = await app.request('/api/notebooks', { headers: { cookie: adminCookie } });
+    expect(nbRes.status).toBe(200);
+    const { notebooks } = await nbRes.json();
+    expect(notebooks).toHaveLength(1);
+    expect(notebooks[0].name).toBe('我的笔记本');
+    expect(notebooks[0].icon).toBe('💎');
+    expect(notebooks[0].sectionCount).toBe(1);
+    expect(notebooks[0].pageCount).toBe(1);
+
+    const secRes = await app.request(`/api/notebooks/${notebooks[0].id}/sections`, {
+      headers: { cookie: adminCookie },
+    });
+    const { sections } = await secRes.json();
+    expect(sections).toHaveLength(1);
+    expect(sections[0].name).toBe('快速上手');
+
+    const pagesRes = await app.request(`/api/sections/${sections[0].id}/pages`, {
+      headers: { cookie: adminCookie },
+    });
+    const { pages } = await pagesRes.json();
+    expect(pages).toHaveLength(1);
+    expect(pages[0].title).toBe('欢迎使用 AirNote Cloud 版');
+    expect(pages[0].isPinned).toBe(true);
+
+    const searchRes = await app.request('/api/search?q=AirNote', {
+      headers: { cookie: adminCookie },
+    });
+    expect(searchRes.status).toBe(200);
+    const { results } = await searchRes.json();
+    expect(results).toHaveLength(1);
+    expect(results[0].title).toBe('欢迎使用 AirNote Cloud 版');
+
+    // Newly created invited member also gets an isolated welcome page
+    const createMemberRes = await app.request('/api/admin/users', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', cookie: adminCookie },
+      body: JSON.stringify({
+        username: 'member@airnote.local',
+        displayName: '受邀成员',
+        role: 'user',
+      }),
+    });
+    expect(createMemberRes.status).toBe(201);
+    const createdMember = await createMemberRes.json();
+
+    const memberLogin = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'member@airnote.local',
+        password: createdMember.temporaryPassword,
+      }),
+    });
+    const memberCookie = extractSessionCookie(memberLogin);
+
+    const memberNbRes = await app.request('/api/notebooks', { headers: { cookie: memberCookie } });
+    const { notebooks: memberNbs } = await memberNbRes.json();
+    expect(memberNbs).toHaveLength(1);
+    expect(memberNbs[0].id).not.toBe(notebooks[0].id);
+
+    const memberPinnedRes = await app.request('/api/pages/pinned', {
+      headers: { cookie: memberCookie },
+    });
+    const { pages: memberPinned } = await memberPinnedRes.json();
+    expect(memberPinned).toHaveLength(1);
+    expect(memberPinned[0].title).toBe('欢迎使用 AirNote Cloud 版');
+    expect(memberPinned[0].id).not.toBe(pages[0].id);
+
+    const auditRes = await app.request('/api/admin/audit-logs?page=1&pageSize=10', {
+      headers: { cookie: adminCookie },
+    });
+    expect(auditRes.status).toBe(200);
+    const auditJson = await auditRes.json();
+    expect(auditJson.items.some((i: { action: string }) => i.action === 'web_init_admin')).toBe(true);
+
+    // 5. Status endpoints now report initialized=true
+    const portalAfter = await app.request('/api/portal');
+    expect((await portalAfter.json()).initialized).toBe(true);
+
+    const statusAfter = await app.request('/api/auth/setup-status');
+    expect(await statusAfter.json()).toEqual({ initialized: true });
+
+    // 6. Second setup attempt is permanently rejected with 403 ALREADY_INITIALIZED
+    const secondSetup = await app.request('/api/auth/setup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        username: 'attacker@example.com',
+        displayName: 'Attacker',
+        password: 'AttackerPassword!123',
+      }),
+    });
+    expect(secondSetup.status).toBe(403);
+    const secondJson = await secondSetup.json();
+    expect(secondJson.error.code).toBe('ALREADY_INITIALIZED');
+
+    const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
+    expect(countRow.cnt).toBe(2);
+  });
+
+  it('guarantees only one request succeeds under concurrent first-run setup attempts', async () => {
+    const [res1, res2] = await Promise.all([
+      app.request('/api/auth/setup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'first@airnote.local',
+          displayName: 'First Admin',
+          password: 'FirstPassword!123',
+        }),
+      }),
+      app.request('/api/auth/setup', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          username: 'second@airnote.local',
+          displayName: 'Second Admin',
+          password: 'SecondPassword!123',
+        }),
+      }),
+    ]);
+
+    const statuses = [res1.status, res2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([201, 403]);
+
+    const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM users').get() as { cnt: number };
+    expect(countRow.cnt).toBe(1);
   });
 });

@@ -8,6 +8,9 @@ export const SESSION_COOKIE_NAME = 'airnote_session';
 
 export function extractClientIp(c: Context, trustProxy: boolean): string {
   if (trustProxy) {
+    // Cloudflare 边缘注入且客户端无法伪造的真实来源 IP，优先级最高
+    const cfIp = c.req.header('cf-connecting-ip')?.trim();
+    if (cfIp) return cfIp;
     const xff = c.req.header('x-forwarded-for');
     if (xff) {
       const first = xff.split(',')[0]?.trim();

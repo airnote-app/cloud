@@ -49,11 +49,17 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 
 ### 2. 初始化首位超级管理员
 
+#### 方式一：应用端引导初始化（推荐，开箱即用）
+
+直接启动服务（本地运行或 Docker 容器启动）后，在浏览器首次打开 AirNote 地址：当检测到系统尚无任何用户时，页面会自动展示 **「初始化超级管理员」** 引导界面，填写管理员账号、显示姓名与密码后即可自动创建管理员并直接登录进入工作台。完成初始化后，该入口将**永久关闭**，系统自动切换为封闭邀请制。
+
+#### 方式二：CLI 脚本初始化（适合自动化 / 无界面运维）
+
 ```bash
 npm run init-admin
 ```
 
-也支持非交互参数方式：
+也支持非交互参数方式（生产容器环境可使用 `npm run init-admin:prod`）：
 
 ```bash
 npm run init-admin -- --username admin@airnote.local --display-name 管理员 --password 'YourStrongPassword!1'

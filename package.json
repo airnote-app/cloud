@@ -8,16 +8,22 @@
     "dev:server": "tsx watch src/server/index.ts",
     "dev:client": "vite",
     "init-admin": "tsx src/server/scripts/init-admin.ts",
+    "init-admin:prod": "node dist/server/server/scripts/init-admin.js",
     "backup": "tsx src/server/scripts/backup.ts",
     "build": "npm run build:client && npm run build:server",
     "build:client": "vite build",
     "build:server": "tsc -p tsconfig.server.json",
     "start": "NODE_ENV=production node dist/server/server/index.js",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.worker.json",
+    "test": "vitest run",
+    "typecheck:cf": "tsc -p tsconfig.worker.json",
+    "test:cf": "vitest run -c vitest.workers.config.ts",
+    "dev:cf": "npm run build:client && wrangler dev",
+    "deploy:cf": "npm run build:client && wrangler deploy"
   },
   "dependencies": {
     "@hono/node-server": "^1.14.1",
+    "@noble/hashes": "^1.8.2",
     "@tiptap/extension-code-block-lowlight": "^3.35.0",
     "@tiptap/extension-highlight": "^3.35.0",
     "@tiptap/extension-image": "^3.35.0",
@@ -43,6 +49,8 @@
     "zod": "^3.25.28"
   },
   "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.4",
+    "@cloudflare/workers-types": "^5.20261203.1",
     "@tailwindcss/vite": "^4.1.7",
     "@types/node": "^22.15.21",
     "@types/qrcode": "^1.5.5",
@@ -54,6 +62,7 @@
     "tsx": "^4.19.4",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
-    "vitest": "^3.1.4"
+    "vitest": "^4.1.12",
+    "wrangler": "^4.171.1"
   }
 }

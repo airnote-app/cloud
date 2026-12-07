@@ -227,6 +227,8 @@ CREATE INDEX idx_audit_logs_created ON audit_logs(created_at DESC);
 - `GET /api/health` — 服务存活探测（无需登录）
 
 ### 认证与个人安全（`/api/auth/*`）
+- `GET /api/auth/setup-status` — 查询系统是否已完成初始化（`{ initialized: boolean }`，`/api/portal` 亦同步返回）
+- `POST /api/auth/setup` — 仅当 `users` 表为空时可用；在 `BEGIN IMMEDIATE` 事务内原子创建首位超级管理员、签发 Session Cookie 并记录 `web_init_admin` 审计日志；初始化完成后永久返回 `403 ALREADY_INITIALIZED`
 - `POST /api/auth/login` — 账号密码校验（返回 `authenticated` 或 `requires_2fa` + `challengeToken`）
 - `POST /api/auth/verify-2fa` — 校验 6 位 TOTP 或 8 位恢复码，签发正式 Session Cookie
 - `POST /api/auth/logout` — 销毁当前 Session 并清除 Cookie

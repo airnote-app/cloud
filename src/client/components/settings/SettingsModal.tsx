@@ -1,5 +1,11 @@
 import { type ChangeEvent, type FormEvent, type MouseEvent, useCallback, useEffect, useState } from 'react';
-import type { AdminUserItem, AuditLogItem, AuthUser, UserRole } from '@shared/types';
+import type {
+  AdminUserItem,
+  AuditLogItem,
+  AuthUser,
+  BackupVolumesRequiredDetails,
+  UserRole,
+} from '@shared/types';
 import { ApiError, adminApi } from '@client/api/client';
 import { BrandLogo } from '@client/components/BrandLogo';
 import { SecuritySettingsPanel } from '@client/components/security/SecurityModal';
@@ -25,7 +31,8 @@ interface SettingsModalProps {
 }
 
 const ACTION_LABELS: Record<string, string> = {
-  cli_init_admin: '初始化超级管理员',
+  cli_init_admin: 'CLI 初始化超级管理员',
+  web_init_admin: '应用端初始化超级管理员',
   login_success: '密码登录成功',
   login_2fa_success: '2FA 登录成功',
   login_recovery_code_success: '恢复码登录成功',
@@ -105,6 +112,8 @@ export function SettingsModal({
   // Data Export/Import state
   const [exporting, setExporting] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
+  // 多选分卷备份时，除第 1 卷（数据卷）外的附件分卷，按文件名顺序依次导入
+  const [importExtraFiles, setImportExtraFiles] = useState<File[]>([]);
   const [importMode, setImportMode] = useState<'merge' | 'overwrite' | null>(null);
   const [totpCode, setTotpCode] = useState('');
   const [useRecoveryCode, setUseRecoveryCode] = useState(false);
@@ -262,20 +271,41 @@ export function SettingsModal({
     }
   };
 
-  const handleExportAllData = async (evt: MouseEvent) => {
+  const exportVolumes = async (totalVolumes: number, splitMb?: number) => {
+    for (let index = 1; index <= totalVolumes; index += 1) {
+      onToast(`正在导出第 ${index}/${totalVolumes} 卷...`);
+      const { blob, filename } = await adminApi.exportData({ volume: index, splitMb });
+      downloadBlob(filename, blob);
+    }
+    const body = `共 ${totalVolumes} 个分卷文件（part01 为数据卷，其余为附件卷），导入时请一次性全部选中`;
+    onToast(`✦ 已分卷导出 ${totalVolumes} 个备份文件`);
+    pushAppNotification({ title: '已分卷导出应用备份', body, category: 'backup', severity: 'success' });
+  };
+
+  const handleExportAllData = async (evt: MouseEvent, splitMb?: number) => {
     setError(null);
     setExporting(true);
     try {
-      const { blob, filename } = await adminApi.exportData();
-      downloadBlob(filename, blob);
-      burstSparkles(evt, softGlow);
-      onToast(`✦ 已导出应用专用备份「${filename}」`);
-      pushAppNotification({
-        title: '已导出应用专用备份',
-        body: filename,
-        category: 'backup',
-        severity: 'success',
-      });
+      try {
+        const { blob, filename } = await adminApi.exportData({ splitMb });
+        downloadBlob(filename, blob);
+        burstSparkles(evt, softGlow);
+        onToast(`✦ 已导出应用专用备份「${filename}」`);
+        pushAppNotification({
+          title: '已导出应用专用备份',
+          body: filename,
+          category: 'backup',
+          severity: 'success',
+        });
+      } catch (err) {
+        const details = err instanceof ApiError ? (err.details as BackupVolumesRequiredDetails | undefined) : undefined;
+        if (err instanceof ApiError && err.code === 'BACKUP_VOLUMES_REQUIRED' && details?.totalVolumes) {
+          await exportVolumes(details.totalVolumes, splitMb);
+          burstSparkles(evt, softGlow);
+          return;
+        }
+        throw err;
+      }
     } catch (err) {
       const message = err instanceof ApiError ? err.message : '导出数据失败';
       setError(message);
@@ -293,8 +323,9 @@ export function SettingsModal({
 
   const handleSelectImportFile = (e: ChangeEvent<HTMLInputElement>) => {
     setError(null);
-    const file = e.target.files?.[0] ?? null;
-    setImportFile(file);
+    const files = Array.from(e.target.files ?? []).sort((a, b) => a.name.localeCompare(b.name));
+    setImportFile(files[0] ?? null);
+    setImportExtraFiles(files.slice(1));
     setImportMode(null);
     setTotpCode('');
     setUseRecoveryCode(false);
@@ -337,7 +368,10 @@ export function SettingsModal({
       });
 
       if (res.requiresRelogin) {
-        const msg = `系统已重新初始化并导入数据（${res.stats.users} 位成员，${res.stats.pages} 篇页面），请使用新管理员账号登录`;
+        const pending = importExtraFiles.length;
+        const msg = `系统已重新初始化并导入数据（${res.stats.users} 位成员，${res.stats.pages} 篇页面），请使用新管理员账号登录${
+          pending > 0 ? `；登录后请在「导入/导出」中继续导入剩余 ${pending} 个附件分卷（合并模式）` : ''
+        }`;
         pushAppNotification({
           title: '覆盖导入完成',
           body: msg,
@@ -348,10 +382,23 @@ export function SettingsModal({
         return;
       }
 
+      let attachmentsRestored = res.mode === 'attachments' ? res.stats.attachments : 0;
+      for (let i = 0; i < importExtraFiles.length; i += 1) {
+        onToast(`正在导入附件分卷 ${i + 1}/${importExtraFiles.length}...`);
+        const part = await adminApi.importData({ file: importExtraFiles[i], mode: 'merge' });
+        attachmentsRestored += part.stats.attachments;
+      }
+
       await onDataImported();
       setImportFile(null);
+      setImportExtraFiles([]);
       setImportMode(null);
-      const summary = `新增 ${res.stats.users} 位成员、${res.stats.notebooks} 本笔记本、${res.stats.pages} 篇页面`;
+      const summary =
+        res.mode === 'attachments'
+          ? `已补写 ${attachmentsRestored} 个附件`
+          : `新增 ${res.stats.users} 位成员、${res.stats.notebooks} 本笔记本、${res.stats.pages} 篇页面${
+              attachmentsRestored > 0 ? `，补写 ${attachmentsRestored} 个分卷附件` : ''
+            }`;
       onToast(`✦ 合并导入完成：${summary}`);
       pushAppNotification({
         title: '合并导入完成',
@@ -1111,6 +1158,16 @@ export function SettingsModal({
                 >
                   {exporting ? '正在打包导出...' : '↓ 导出全部数据'}
                 </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={(e) => void handleExportAllData(e, 30)}
+                  title="按每卷附件约 30 MB 分卷导出，用于迁移到 Cloudflare 免费版实例"
+                  className="px-3 py-2 rounded-xl text-[11px] font-semibold cursor-pointer shrink-0"
+                  style={{ background: 'var(--glass-input)', border: '1px solid var(--border-soft)' }}
+                >
+                  分卷导出
+                </button>
               </div>
 
               {/* Import Card */}
@@ -1141,6 +1198,7 @@ export function SettingsModal({
                     <input
                       type="file"
                       accept=".airnote,application/octet-stream"
+                      multiple
                       className="hidden"
                       onChange={handleSelectImportFile}
                     />
@@ -1151,6 +1209,7 @@ export function SettingsModal({
                       style={{ color: 'var(--brand)' }}
                     >
                       已选择：{importFile.name} ({(importFile.size / 1024).toFixed(1)} KB)
+                      {importExtraFiles.length > 0 && `，另含 ${importExtraFiles.length} 个附件分卷`}
                     </span>
                   )}
                 </div>
