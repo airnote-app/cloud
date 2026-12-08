@@ -114,7 +114,15 @@ docker compose up -d --build
 
 ### 6. Cloudflare 部署（免服务器 · 免 Docker）
 
-适合没有 NAS / VPS 的个人与小团队：免费 Workers 计划即可零绑卡部署私有 HTTPS 实例（`https://<名称>.<子域>.workers.dev`），首次访问时在网页上创建首位管理员。提供两条部署路线，按你的使用偏好任选其一：
+适合没有 NAS / VPS 的个人与小团队：免费 Workers 计划即可零绑卡部署私有 HTTPS 实例（`https://<名称>.<子域>.workers.dev`），首次访问时在网页上创建首位管理员。提供三条部署路线，按你的使用习惯任选其一：
+
+| 路线 | 适合谁 | 需要准备 | 后续升级 |
+| :--- | :--- | :--- | :--- |
+| 一：Fork 后导入（推荐） | 长期使用，希望升级省心 | GitHub 账号 | 在 GitHub 点 **Sync fork**，自动重新部署 |
+| 二：一键部署按钮 | 先花 3 分钟体验 | GitHub 账号 | 首次添加同步工作流，之后在 Actions 中运行 |
+| 三：本机命令行（wrangler） | 习惯命令行，或没有 / 不想授权 GitHub | 本机 Node.js `>= 22.13` 与 Git | 本机 `git pull` 后重新执行部署命令 |
+
+三条路线最终都用仓库中同一份 `wrangler.jsonc` 执行 `wrangler deploy`，部署出的实例完全一样，区别只在构建在哪里运行、以后怎么升级。
 
 #### 路线一：先 Fork 再导入 Cloudflare（推荐长期使用，升级最省心）
 
@@ -133,11 +141,33 @@ docker compose up -d --build
 - **后续升级**：首次升级前需一次性添加同步工作流——在你仓库页面点击 **Add file → Create new file**，文件名填 `.github/workflows/sync-upstream.yml`，内容复制自上游 [sync-upstream.yml](https://github.com/airnote-app/cloud/blob/main/.github/workflows/sync-upstream.yml) 并提交到 `main`。之后每次升级：进入 **Actions → Sync Upstream AirNote Cloud → Run workflow**，工作流会将代码镜像为上游最新版本（保留你在 `wrangler.jsonc` 中的 Worker 名称、R2 绑定与变量取值），推送后 Workers Builds 自动重新部署。注意：此方式会覆盖你对代码的自定义修改；若上游更新了 `.github/workflows/` 下的文件，需按同样方式手动更新。
 - **部署后仓库为空、首次构建在「Cloning repository」失败**：通常是 Cloudflare 的 GitHub 应用无权写入新建的仓库。请在 GitHub「Settings → Applications → Installed GitHub Apps → Cloudflare Workers and Pages → Configure」中将仓库访问设为 **All repositories** 并接受待确认的权限更新，或在部署向导中不勾选创建私有仓库；随后删除空仓库与对应 Worker，重新点击部署按钮。
 
+#### 路线三：本机命令行部署（wrangler，无需 GitHub 账号）
+
+不需要 GitHub 账号，也不用授权 Cloudflare 访问你的代码仓库；只需本机安装 Node.js `>= 22.13` 与 Git：
+
+```bash
+git clone https://github.com/airnote-app/cloud.git && cd cloud
+npm install
+npx wrangler login     # 在浏览器中登录 Cloudflare 并授权 wrangler
+npm run deploy:cf      # 构建前端并部署到你的 Cloudflare 账号
+```
+
+- **首次部署**：若账号还没有 workers.dev 子域，wrangler 会提示注册一个，按提示输入名称即可。部署完成后终端会打印实例地址（默认 `https://airnote-cloud.<你的子域>.workers.dev`），打开后创建首位管理员。`MASTER_KEY` 无需设置，首次启动自动生成；Durable Object 会按 `wrangler.jsonc` 自动创建。
+- **Worker 名称**：默认 `airnote-cloud`，即地址中的 `<名称>`。如需自定义，请在首次部署前修改 `wrangler.jsonc` 的 `name`，之后保持不变——本机部署以这个字段为准，改名后（包括只在 Cloudflare 面板改名、本地未同步）再次部署会另外创建一个空的新实例。
+- **后续升级**：在仓库目录执行下面的命令，Durable Object 数据无损保留：
+
+  ```bash
+  git pull && npm install && npm run deploy:cf
+  ```
+
+  若你改过 `wrangler.jsonc`（如自定义名称或启用 R2），请改用 `git stash && git pull && git stash pop` 拉取更新；如遇冲突，保留你自己的 `name` 与 `r2_buckets`，其余以上游为准。
+- **无浏览器环境或 CI**：跳过 `wrangler login`，改为设置环境变量 `CLOUDFLARE_API_TOKEN`（在 Cloudflare 面板用「编辑 Cloudflare Workers」模板创建）与 `CLOUDFLARE_ACCOUNT_ID`，再执行 `npm run deploy:cf`。
+
 #### 架构、配额与安全说明
 
 - **运行架构**：前端静态资源由 Workers Static Assets 边缘托管；`/api/*` 进入单个 SQLite Durable Object（全部用户、笔记、FTS5 索引与默认附件都存在其中）；多端实时同步走 WebSocket Hibernation（心跳由边缘自动应答，空闲不计时长）。
 - **免费额度与限制**：Workers Free 计划无需绑卡，每日 10 万次请求，SQLite Durable Objects 存储账号合计 5 GB（2026-12 在未绑卡免费账号实测：单个实例写入 1.3 GB 正常，Durable Object 单次请求的 CPU 预算足以完成 PBKDF2 登录、Argon2 迁移验签与 20 MB 备份加解密）。附件默认分块存入 Durable Object；如需更大附件空间，可开通 R2（免费 10 GB，需绑卡）并创建存储桶，然后在你仓库的 `wrangler.jsonc` 中加入 `"r2_buckets": [{ "binding": "UPLOADS", "bucket_name": "<存储桶名>" }]`，旧附件仍可正常读取（同步上游时会保留该配置）。
-- **主密钥 `MASTER_KEY`（加密 2FA 密钥）**：一键向导中预填为 `auto`（Fork 路线可不填），保持即可——首次启动时自动生成并保存在 Durable Object 中（仅避免明文存储，不隔离整库泄露）。如需自行管理，可替换为 `openssl rand -hex 32` 生成的 64 位十六进制值；实例首次启动后**不可更改**，否则会拒绝启动并提示恢复原值。
+- **主密钥 `MASTER_KEY`（加密 2FA 密钥）**：一键向导中预填为 `auto`（Fork 路线与命令行路线可不填），保持即可——首次启动时自动生成并保存在 Durable Object 中（仅避免明文存储，不隔离整库泄露）。如需自行管理，可替换为 `openssl rand -hex 32` 生成的 64 位十六进制值（命令行路线：在首次打开网页前执行 `npx wrangler secret put MASTER_KEY`）；实例首次启动后**不可更改**，否则会拒绝启动并提示恢复原值。
 - **安全差异**：Workers 平台限制 PBKDF2 最多 100,000 次迭代，Cloudflare 实例的密码哈希采用 `PBKDF2-SHA256 (100k)`（Node/Docker 版仍为 Argon2id），两种格式在两端都能验证。
 
 #### 在 NAS / Docker 与 Cloudflare 之间迁移
@@ -149,7 +179,7 @@ docker compose up -d --build
 ```bash
 npm run dev:cf       # 构建前端并以 wrangler dev 本地运行（本地 Durable Object 模拟）
 npm run test:cf      # 在真实 workerd + SQLite Durable Object 中运行测试
-npm run deploy:cf    # 使用本机 wrangler 登录直接部署
+npm run deploy:cf    # 使用本机 wrangler 登录直接部署（即路线三）
 ```
 
 ### 7. 桌面端打包（Pake / macOS）
