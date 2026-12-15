@@ -8,7 +8,6 @@ import { RemoteConflictModal } from '@client/components/modals/RemoteConflictMod
 import { type MobileScreen, MobileWorkspace } from '@client/components/mobile/MobileWorkspace';
 import { QuickSearchModal } from '@client/components/search/QuickSearchModal';
 import { ForceChangePasswordModal } from '@client/components/security/ForceChangePasswordModal';
-import { SecurityModal } from '@client/components/security/SecurityModal';
 import { SettingsModal } from '@client/components/settings/SettingsModal';
 import { useWorkspace } from '@client/stores/useWorkspace';
 import {
@@ -38,11 +37,8 @@ export function App() {
 
   const [mobileScreen, setMobileScreen] = useState<MobileScreen>('notebooks');
   const [searchOpen, setSearchOpen] = useState(false);
-  const [securityOpen, setSecurityOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-
-  useSpecularTracking();
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -55,6 +51,8 @@ export function App() {
   }, []);
 
   const resolvedTheme = resolveTheme(theme, systemTheme);
+
+  useSpecularTracking(resolvedTheme === 'dark' && !softGlow);
 
   useEffect(() => {
     document.documentElement.style.colorScheme = resolvedTheme;
@@ -103,7 +101,6 @@ export function App() {
         setSearchOpen((prev) => !prev);
       } else if (e.key === 'Escape') {
         setSearchOpen(false);
-        setSecurityOpen(false);
         setSettingsOpen(false);
       }
     };
@@ -136,7 +133,6 @@ export function App() {
   const handleLogout = async () => {
     await workspace.flushPendingSave();
     setSearchOpen(false);
-    setSecurityOpen(false);
     setSettingsOpen(false);
     setMobileScreen('notebooks');
     try {
@@ -150,7 +146,6 @@ export function App() {
 
   const handleRequireRelogin = (message: string) => {
     setSearchOpen(false);
-    setSecurityOpen(false);
     setSettingsOpen(false);
     setMobileScreen('notebooks');
     setUser(null);
@@ -241,7 +236,6 @@ export function App() {
             workspace={workspace}
             softGlow={softGlow}
             onOpenSearch={() => setSearchOpen(true)}
-            onOpenSecurity={() => setSecurityOpen(true)}
             onOpenSettings={() => setSettingsOpen(true)}
             onLogout={() => void handleLogout()}
             onToast={showToast}
@@ -253,7 +247,6 @@ export function App() {
             onScreenChange={setMobileScreen}
             softGlow={softGlow}
             onOpenSearch={() => setSearchOpen(true)}
-            onOpenSecurity={() => setSecurityOpen(true)}
             onOpenSettings={() => setSettingsOpen(true)}
             onLogout={() => void handleLogout()}
             onToast={showToast}
@@ -273,16 +266,6 @@ export function App() {
         <ForceChangePasswordModal
           softGlow={softGlow}
           onUpdated={(updated) => setUser(updated)}
-          onToast={showToast}
-        />
-      )}
-
-      {user && securityOpen && (
-        <SecurityModal
-          user={user}
-          softGlow={softGlow}
-          onClose={() => setSecurityOpen(false)}
-          onUserUpdated={(updated) => setUser(updated)}
           onToast={showToast}
         />
       )}

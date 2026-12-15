@@ -114,7 +114,7 @@ async function main() {
     console.log(`  显示姓名：${displayName.trim()}`);
     if (generatedPassword) {
       console.log(`  初始密码：${passCheck.data}`);
-      console.log('  ⚠ 请立即妥善保存此密码，登录后可在「安全与 2FA 设置」中修改并开启 2FA。');
+      console.log('  ⚠ 请立即妥善保存此密码，登录后可在「设置 → 密码与 2FA」中修改并开启 2FA。');
     }
   } finally {
     db.close();

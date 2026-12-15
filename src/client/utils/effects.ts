@@ -41,8 +41,9 @@ export function triggerEntranceSheen(softGlow: boolean): void {
   }, 1200);
 }
 
-export function useSpecularTracking(): void {
+export function useSpecularTracking(enabled = true): void {
   useEffect(() => {
+    if (!enabled) return;
     const onPointerMove = (e: PointerEvent) => {
       document.querySelectorAll<HTMLElement>('.specular-track').forEach((el) => {
         const rect = el.getBoundingClientRect();
@@ -60,5 +61,5 @@ export function useSpecularTracking(): void {
 
     document.addEventListener('pointermove', onPointerMove, { passive: true });
     return () => document.removeEventListener('pointermove', onPointerMove);
-  }, []);
+  }, [enabled]);
 }

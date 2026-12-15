@@ -33,7 +33,6 @@ interface DesktopWorkspaceProps {
   workspace: WorkspaceController;
   softGlow: boolean;
   onOpenSearch: () => void;
-  onOpenSecurity: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
   onToast: (message: string) => void;
@@ -44,7 +43,6 @@ export function DesktopWorkspace({
   workspace,
   softGlow,
   onOpenSearch,
-  onOpenSecurity,
   onOpenSettings,
   onLogout,
   onToast,
@@ -716,16 +714,6 @@ export function DesktopWorkspace({
                   style={{ color: 'var(--brand)' }}
                 >
                   <span>⚙️</span> 设置
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUserMenuOpen(false);
-                    onOpenSecurity();
-                  }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer text-left hover:bg-black/5"
-                >
-                  <span>🛡️</span> 安全与 2FA 设置
                 </button>
                 <div className="my-1" style={{ borderTop: '1px solid var(--border-soft)' }} />
                 <button

@@ -535,7 +535,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
           c,
           403,
           'ADMIN_2FA_REQUIRED',
-          '覆盖导入属于高危初始化操作，请先在「安全与 2FA 设置」中开启双因素认证 (2FA)',
+          '覆盖导入属于高危初始化操作，请先在「设置 → 密码与 2FA」中开启双因素认证 (2FA)',
         );
       }
 

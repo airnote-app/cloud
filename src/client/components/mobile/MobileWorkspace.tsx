@@ -36,7 +36,6 @@ interface MobileWorkspaceProps {
   onScreenChange: (screen: MobileScreen) => void;
   softGlow: boolean;
   onOpenSearch: () => void;
-  onOpenSecurity: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
   onToast: (message: string) => void;
@@ -49,7 +48,6 @@ export function MobileWorkspace({
   onScreenChange,
   softGlow,
   onOpenSearch,
-  onOpenSecurity,
   onOpenSettings,
   onLogout,
   onToast,
@@ -1136,18 +1134,6 @@ export function MobileWorkspace({
             >
               <span>⚙️ 设置</span>
               <span>›</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setUserSheetOpen(false);
-                onOpenSecurity();
-              }}
-              className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
-              style={{ background: 'var(--glass-subtle)' }}
-            >
-              <span>🛡️ 安全与 2FA 设置</span>
-              <span style={{ color: 'var(--text-muted)' }}>›</span>
             </button>
             <button
               type="button"

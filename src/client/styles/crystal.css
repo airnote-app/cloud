@@ -46,7 +46,7 @@
   --code-bg: rgba(241, 245, 255, 0.84);
   --sparkle-color: #818cf8;
   --aurora-opacity: 1;
-  --cursor-glow: rgba(255, 255, 255, 0.92);
+  --cursor-glow: transparent;
   --crystal-rim-opacity: 0.96;
   --crystal-blur: 32px;
   --crystal-saturate: 215%;
@@ -346,6 +346,10 @@
 
 .specular-track:hover::after {
   opacity: 0.68;
+}
+
+.theme-light .specular-track::after {
+  display: none;
 }
 
 .glow-soft .specular-track:hover::after {
