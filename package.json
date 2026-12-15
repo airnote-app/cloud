@@ -57,6 +57,7 @@
     "concurrently": "^9.1.2",
     "lowlight": "^3.3.0",
     "lucide-react": "^0.511.0",
+    "marked": "^18.4.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "tailwindcss": "^4.1.7",
