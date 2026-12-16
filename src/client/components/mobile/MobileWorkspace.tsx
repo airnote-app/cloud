@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useRef, useState } from 'react';
+import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pencil } from 'lucide-react';
 import {
   GEM_COLORS,
@@ -26,6 +26,11 @@ import {
   sanitizeMarkdownFilename,
   tiptapJsonToMarkdown,
 } from '@client/utils/markdown';
+import {
+  buildPageTreeState,
+  loadExpandedParentIds,
+  saveExpandedParentIds,
+} from '@client/utils/pageTree';
 
 export type MobileScreen = 'notebooks' | 'sections' | 'pages' | 'editor';
 
@@ -53,6 +58,9 @@ export function MobileWorkspace({
   onToast,
 }: MobileWorkspaceProps) {
   const [secFilter, setSecFilter] = useState('');
+  const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() =>
+    loadExpandedParentIds(),
+  );
   const [userSheetOpen, setUserSheetOpen] = useState(false);
   const [pinnedSheetOpen, setPinnedSheetOpen] = useState(false);
   const [trashSheetOpen, setTrashSheetOpen] = useState(false);
@@ -119,6 +127,42 @@ export function MobileWorkspace({
     setMobileEditing(false);
   }, [activePage?.id, screen]);
 
+  const toggleParentExpanded = useCallback((parentId: string) => {
+    setExpandedParentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(parentId)) {
+        next.delete(parentId);
+      } else {
+        next.add(parentId);
+      }
+      saveExpandedParentIds(next);
+      return next;
+    });
+  }, []);
+
+  const ensureParentExpanded = useCallback((parentId: string | null | undefined) => {
+    if (!parentId) return;
+    setExpandedParentIds((prev) => {
+      if (prev.has(parentId)) return prev;
+      const next = new Set(prev);
+      next.add(parentId);
+      saveExpandedParentIds(next);
+      return next;
+    });
+  }, []);
+
+  // Auto-expand parent when navigating to a subpage
+  useEffect(() => {
+    if (activePage?.parentPageId) {
+      ensureParentExpanded(activePage.parentPageId);
+    }
+  }, [activePage?.id, activePage?.parentPageId, ensureParentExpanded]);
+
+  const { childCountByParent, visiblePages } = useMemo(
+    () => buildPageTreeState(pages, expandedParentIds),
+    [pages, expandedParentIds],
+  );
+
   const filteredSections = secFilter.trim()
     ? sections.filter((s) => s.name.toLowerCase().includes(secFilter.trim().toLowerCase()))
     : sections;
@@ -156,6 +200,7 @@ export function MobileWorkspace({
     burstSparkles(e, softGlow);
     const created = await workspace.createPage(target.sectionId, target.id);
     if (created) {
+      ensureParentExpanded(created.parentPageId ?? target.id);
       autoEditPageIdRef.current = created.id;
       setMobileEditing(true);
       onScreenChange('editor');
@@ -572,7 +617,7 @@ export function MobileWorkspace({
           </div>
 
           <div className="flex-1 overflow-y-auto px-3.5 pt-0.5 pb-28 space-y-2.5">
-            {pages.length === 0 ? (
+            {visiblePages.length === 0 ? (
               <div className="crystal-card rounded-3xl p-8 text-center space-y-1.5">
                 <div className="text-sm font-bold">当前分区暂无页面</div>
                 <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -580,56 +625,103 @@ export function MobileWorkspace({
                 </div>
               </div>
             ) : (
-              pages.map((p) => (
-                <div
-                  key={p.id}
-                  className={`crystal-card rounded-3xl p-4 flex items-start justify-between gap-2 ${
-                    p.parentPageId ? 'ml-4' : ''
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => void openEditorForPage(p.id)}
-                    className="flex-1 text-left min-w-0 cursor-pointer"
+              visiblePages.map((p) => {
+                const childCount = childCountByParent.get(p.id) ?? 0;
+                const isExpanded = expandedParentIds.has(p.id);
+                return (
+                  <div
+                    key={p.id}
+                    className={`crystal-card rounded-3xl p-4 flex items-start justify-between gap-2 ${
+                      p.parentPageId ? 'ml-4' : ''
+                    }`}
                   >
-                    <div
-                      className="text-sm font-bold leading-snug flex items-center gap-1.5"
-                      style={{ color: 'var(--text-primary)' }}
+                    <button
+                      type="button"
+                      onClick={() => void openEditorForPage(p.id)}
+                      className="flex-1 text-left min-w-0 cursor-pointer"
                     >
-                      <span className="truncate">
-                        {p.parentPageId && <span className="opacity-45 mr-1">└</span>}
-                        {p.title || '无标题页面'}
-                      </span>
-                      {p.isPinned && <span className="text-amber-400 text-xs shrink-0">★</span>}
+                      <div
+                        className="text-sm font-bold leading-snug flex items-center gap-1.5"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        <span className="truncate">
+                          {p.parentPageId && <span className="opacity-45 mr-1">└</span>}
+                          {p.title || '无标题页面'}
+                        </span>
+                        {p.isPinned && <span className="text-amber-400 text-xs shrink-0">★</span>}
+                      </div>
+                      <div
+                        className="text-xs mt-1.5 line-clamp-2 leading-relaxed"
+                        style={{ color: 'var(--text-secondary)' }}
+                      >
+                        {p.preview || '点击开始书写...'}
+                      </div>
+                      <div
+                        className="text-[11px] font-mono-num mt-2.5"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        {formatRelativeTime(p.updatedAt)}
+                      </div>
+                    </button>
+                    <div className="flex flex-col items-end justify-between self-stretch shrink-0 gap-2">
+                      <button
+                        type="button"
+                        aria-label="页面更多操作"
+                        onClick={() => setActionPage(p)}
+                        className="w-10 h-10 -mr-1 -mt-1 rounded-xl flex items-center justify-center shrink-0 cursor-pointer"
+                        style={{ color: 'var(--text-muted)' }}
+                      >
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
+                          <circle cx="12" cy="12" r="1" />
+                          <circle cx="19" cy="12" r="1" />
+                          <circle cx="5" cy="12" r="1" />
+                        </svg>
+                      </button>
+                      {childCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleParentExpanded(p.id);
+                          }}
+                          title={
+                            isExpanded
+                              ? `收起 ${childCount} 个子页面`
+                              : `展开 ${childCount} 个子页面`
+                          }
+                          aria-label={
+                            isExpanded
+                              ? `收起 ${childCount} 个子页面`
+                              : `展开 ${childCount} 个子页面`
+                          }
+                          aria-expanded={isExpanded}
+                          className="h-7 px-2.5 rounded-full flex items-center gap-1 text-xs font-mono-num font-semibold shrink-0 cursor-pointer transition-colors"
+                          style={{
+                            background: isExpanded ? 'var(--brand-soft)' : 'var(--glass-subtle)',
+                            border: `1px solid ${isExpanded ? 'var(--rim-outer)' : 'var(--border-soft)'}`,
+                            color: isExpanded ? 'var(--brand)' : 'var(--text-secondary)',
+                          }}
+                        >
+                          <svg
+                            width="12"
+                            height="12"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2.5"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            className={`transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`}
+                          >
+                            <path d="m9 18 6-6-6-6" />
+                          </svg>
+                          <span>{childCount}</span>
+                        </button>
+                      )}
                     </div>
-                    <div
-                      className="text-xs mt-1.5 line-clamp-2 leading-relaxed"
-                      style={{ color: 'var(--text-secondary)' }}
-                    >
-                      {p.preview || '点击开始书写...'}
-                    </div>
-                    <div
-                      className="text-[11px] font-mono-num mt-2.5"
-                      style={{ color: 'var(--text-muted)' }}
-                    >
-                      {formatRelativeTime(p.updatedAt)}
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="页面更多操作"
-                    onClick={() => setActionPage(p)}
-                    className="w-10 h-10 -mr-1 -mt-1 rounded-xl flex items-center justify-center shrink-0 cursor-pointer"
-                    style={{ color: 'var(--text-muted)' }}
-                  >
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                      <circle cx="12" cy="12" r="1" />
-                      <circle cx="19" cy="12" r="1" />
-                      <circle cx="5" cy="12" r="1" />
-                    </svg>
-                  </button>
-                </div>
-              ))
+                  </div>
+                );
+              })
             )}
           </div>
 

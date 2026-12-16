@@ -1,4 +1,4 @@
-import { type DragEvent, type MouseEvent, useEffect, useRef, useState } from 'react';
+import { type DragEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   GEM_COLORS,
   type AuthUser,
@@ -25,6 +25,13 @@ import {
   sanitizeMarkdownFilename,
   tiptapJsonToMarkdown,
 } from '@client/utils/markdown';
+import {
+  buildPageTreeState,
+  computeReorderedPageIdsForDrop,
+  computeReorderedPageIdsForStep,
+  loadExpandedParentIds,
+  saveExpandedParentIds,
+} from '@client/utils/pageTree';
 
 type ListViewMode = 'section' | 'pinned' | 'trash';
 
@@ -53,6 +60,9 @@ export function DesktopWorkspace({
   );
   const [listMode, setListMode] = useState<ListViewMode>('section');
   const [pageFilter, setPageFilter] = useState('');
+  const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() =>
+    loadExpandedParentIds(),
+  );
   const [nbPopoverOpen, setNbPopoverOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [openPageMenuId, setOpenPageMenuId] = useState<string | null>(null);
@@ -74,6 +84,30 @@ export function DesktopWorkspace({
       return next;
     });
   };
+
+  const toggleParentExpanded = useCallback((parentId: string) => {
+    setExpandedParentIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(parentId)) {
+        next.delete(parentId);
+      } else {
+        next.add(parentId);
+      }
+      saveExpandedParentIds(next);
+      return next;
+    });
+  }, []);
+
+  const ensureParentExpanded = useCallback((parentId: string | null | undefined) => {
+    if (!parentId) return;
+    setExpandedParentIds((prev) => {
+      if (prev.has(parentId)) return prev;
+      const next = new Set(prev);
+      next.add(parentId);
+      saveExpandedParentIds(next);
+      return next;
+    });
+  }, []);
 
   // Dialogs
   const [nbDialog, setNbDialog] = useState<{ mode: 'create' | 'edit'; item?: NotebookItem } | null>(
@@ -120,13 +154,18 @@ export function DesktopWorkspace({
     return () => setEditorActive('desktop-title', false);
   }, [activePage?.id, setEditorActive]);
 
-  const filteredPages = pageFilter.trim()
-    ? pages.filter(
-        (p) =>
-          p.title.toLowerCase().includes(pageFilter.trim().toLowerCase()) ||
-          p.preview.toLowerCase().includes(pageFilter.trim().toLowerCase()),
-      )
-    : pages;
+  // Auto-expand parent when navigating to a subpage (e.g. via search, pinned, or creation)
+  useEffect(() => {
+    if (activePage?.parentPageId) {
+      ensureParentExpanded(activePage.parentPageId);
+    }
+  }, [activePage?.id, activePage?.parentPageId, ensureParentExpanded]);
+
+  const isFilteringPages = Boolean(pageFilter.trim());
+  const { childCountByParent, visiblePages } = useMemo(
+    () => buildPageTreeState(pages, expandedParentIds, pageFilter),
+    [pages, expandedParentIds, pageFilter],
+  );
 
   const handleAddPage = async (e: MouseEvent) => {
     if (!activeSection) return;
@@ -145,6 +184,7 @@ export function DesktopWorkspace({
     burstSparkles(e, softGlow);
     const created = await workspace.createPage(activeSection.id, targetParentId);
     if (created) {
+      ensureParentExpanded(created.parentPageId ?? targetParentId);
       window.setTimeout(() => titleInputRef.current?.focus(), 60);
     }
   };
@@ -158,13 +198,11 @@ export function DesktopWorkspace({
     await workspace.reorderSections(activeNotebook.id, ids);
   };
 
-  const movePageOrder = async (index: number, delta: -1 | 1) => {
+  const movePageOrder = async (pageId: string, delta: -1 | 1) => {
     if (!activeSection) return;
-    const targetIdx = index + delta;
-    if (targetIdx < 0 || targetIdx >= pages.length) return;
-    const ids = pages.map((p) => p.id);
-    [ids[index], ids[targetIdx]] = [ids[targetIdx], ids[index]];
-    await workspace.reorderPages(activeSection.id, ids);
+    const nextIds = computeReorderedPageIdsForStep(pages, pageId, delta);
+    if (!nextIds) return;
+    await workspace.reorderPages(activeSection.id, nextIds);
   };
 
   const handleSectionDragStart = (e: DragEvent, secId: string) => {
@@ -232,31 +270,17 @@ export function DesktopWorkspace({
       return;
     }
     const pos = dragOverPage?.id === targetId ? dragOverPage.pos : 'after';
-    const draggedPage = pages.find((p) => p.id === dragPageId);
-    // If dragging a top-level parent page, move its direct child subpages along with it
-    const movingIds =
-      draggedPage && !draggedPage.parentPageId
-        ? [dragPageId, ...pages.filter((p) => p.parentPageId === dragPageId).map((p) => p.id)]
-        : [dragPageId];
-
-    if (movingIds.includes(targetId)) {
-      setDragPageId(null);
-      setDragOverPage(null);
-      return;
-    }
-
-    const remainingIds = pages.map((p) => p.id).filter((id) => !movingIds.includes(id));
-    const targetIdx = remainingIds.indexOf(targetId);
-    if (targetIdx === -1) {
-      setDragPageId(null);
-      setDragOverPage(null);
-      return;
-    }
-    const insertIdx = pos === 'before' ? targetIdx : targetIdx + 1;
-    remainingIds.splice(insertIdx, 0, ...movingIds);
+    const nextIds = computeReorderedPageIdsForDrop(
+      pages,
+      dragPageId,
+      targetId,
+      pos,
+      expandedParentIds,
+    );
     setDragPageId(null);
     setDragOverPage(null);
-    await workspace.reorderPages(activeSection.id, remainingIds);
+    if (!nextIds) return;
+    await workspace.reorderPages(activeSection.id, nextIds);
   };
 
   const handleCopyEditorContent = async (evt: MouseEvent) => {
@@ -794,12 +818,12 @@ export function DesktopWorkspace({
               </div>
 
               <div className="flex-1 overflow-y-auto px-2.5 space-y-1.5 pb-6">
-                {filteredPages.length === 0 ? (
+                {visiblePages.length === 0 ? (
                   <div className="text-center py-10 px-4 space-y-2">
                     <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      {pageFilter.trim() ? '没有匹配的页面' : '当前分区还没有页面'}
+                      {isFilteringPages ? '没有匹配的页面' : '当前分区还没有页面'}
                     </div>
-                    {activeSection && !pageFilter.trim() && (
+                    {activeSection && !isFilteringPages && (
                       <button
                         type="button"
                         onClick={handleAddPage}
@@ -811,12 +835,16 @@ export function DesktopWorkspace({
                     )}
                   </div>
                 ) : (
-                  filteredPages.map((p, idx) => {
+                  visiblePages.map((p) => {
                     const isActive = activePage?.id === p.id;
                     const menuOpen = openPageMenuId === p.id;
-                    const canDrag = !pageFilter.trim();
+                    const canDrag = !isFilteringPages;
                     const isDragging = dragPageId === p.id;
                     const dropPos = dragOverPage?.id === p.id ? dragOverPage.pos : null;
+                    const childCount = childCountByParent.get(p.id) ?? 0;
+                    const isExpanded = expandedParentIds.has(p.id);
+                    const canMoveUp = !isFilteringPages && computeReorderedPageIdsForStep(pages, p.id, -1) !== null;
+                    const canMoveDown = !isFilteringPages && computeReorderedPageIdsForStep(pages, p.id, 1) !== null;
                     return (
                       <div
                         key={p.id}
@@ -878,18 +906,63 @@ export function DesktopWorkspace({
                             </div>
                           </button>
 
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setOpenPageMenuId(menuOpen ? null : p.id);
-                            }}
-                            aria-label="页面操作"
-                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 rounded-lg flex items-center justify-center shrink-0 cursor-pointer hover:bg-black/5"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            ⋯
-                          </button>
+                          <div className="flex items-center gap-0.5 shrink-0">
+                            {childCount > 0 && !isFilteringPages && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleParentExpanded(p.id);
+                                }}
+                                title={
+                                  isExpanded
+                                    ? `收起 ${childCount} 个子页面`
+                                    : `展开 ${childCount} 个子页面`
+                                }
+                                aria-label={
+                                  isExpanded
+                                    ? `收起 ${childCount} 个子页面`
+                                    : `展开 ${childCount} 个子页面`
+                                }
+                                aria-expanded={isExpanded}
+                                className="h-6 px-1.5 rounded-lg flex items-center gap-0.5 text-[11px] font-mono-num font-semibold shrink-0 cursor-pointer transition-colors"
+                                style={{
+                                  background: isExpanded
+                                    ? 'var(--brand-soft)'
+                                    : 'var(--glass-subtle)',
+                                  border: `1px solid ${isExpanded ? 'var(--rim-outer)' : 'var(--border-soft)'}`,
+                                  color: isExpanded ? 'var(--brand)' : 'var(--text-secondary)',
+                                }}
+                              >
+                                <svg
+                                  width="11"
+                                  height="11"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2.5"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  className={`transition-transform duration-200 ${isExpanded ? 'rotate-90' : ''}`}
+                                >
+                                  <path d="m9 18 6-6-6-6" />
+                                </svg>
+                                <span>{childCount}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenPageMenuId(menuOpen ? null : p.id);
+                              }}
+                              aria-label="页面操作"
+                              className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 rounded-lg flex items-center justify-center shrink-0 cursor-pointer hover:bg-black/5"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              ⋯
+                            </button>
+                          </div>
                         </div>
 
                         {menuOpen && (
@@ -938,24 +1011,24 @@ export function DesktopWorkspace({
                             >
                               ⇄ 移动到其他分区
                             </button>
-                            {!pageFilter.trim() && idx > 0 && (
+                            {canMoveUp && (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setOpenPageMenuId(null);
-                                  void movePageOrder(idx, -1);
+                                  void movePageOrder(p.id, -1);
                                 }}
                                 className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
                               >
                                 ↑ 上移一位
                               </button>
                             )}
-                            {!pageFilter.trim() && idx < pages.length - 1 && (
+                            {canMoveDown && (
                               <button
                                 type="button"
                                 onClick={() => {
                                   setOpenPageMenuId(null);
-                                  void movePageOrder(idx, 1);
+                                  void movePageOrder(p.id, 1);
                                 }}
                                 className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
                               >
