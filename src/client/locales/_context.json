@@ -1,0 +1,15 @@
+{
+  "workspace:notebook.add": "Primary CTA button in desktop sidebar and mobile floating pill (matches OneNote terminology).",
+  "workspace:section.add": "Primary CTA button to create a section inside the current notebook.",
+  "workspace:page.add": "Primary CTA button to create a top-level page inside the current section.",
+  "workspace:page.addSubpage": "Button/menu action to create a nested child page under an existing page.",
+  "workspace:page.untitled": "Fallback display title when a page has an empty title string.",
+  "workspace:section.defaultName": "Default section name automatically created with a new notebook.",
+  "workspace:sidebar.trashShort": "Compact sidebar button label for Trash.",
+  "workspace:sidebar.pinnedShort": "Compact sidebar button label for Starred/Pinned pages.",
+  "editor:slash.callout": "Block menu item for AirNote's frosted crystal callout container.",
+  "settings:appearance.themeLightTitle": "Light Liquid Crystal theme name (Chinese uses poetic '冰晶晨露').",
+  "settings:appearance.themeDarkTitle": "Dark Liquid Crystal theme name (Chinese uses poetic '星钻夜幕').",
+  "settings:appearance.glowVividTitle": "Full glow intensity preset (Chinese: '璀璨琉璃').",
+  "settings:appearance.glowSoftTitle": "Low-glare minimal glow preset (Chinese: '柔和护眼')."
+}

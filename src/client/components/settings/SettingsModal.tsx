@@ -1,4 +1,14 @@
-import { type ChangeEvent, type FormEvent, type MouseEvent, useCallback, useEffect, useState } from 'react';
+import {
+  type ChangeEvent,
+  type FormEvent,
+  type MouseEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
+import { useTranslation } from 'react-i18next';
+import { LOCALE_OPTIONS, type LocalePreference } from '@shared/locales';
 import type {
   AdminUserItem,
   AuditLogItem,
@@ -7,9 +17,12 @@ import type {
   UserRole,
 } from '@shared/types';
 import { ApiError, adminApi } from '@client/api/client';
+import { getActiveLocale } from '@client/i18n';
+import { getErrorMessage } from '@client/i18n/errors';
+import { formatShortDateTime } from '@client/i18n/format';
 import { BrandLogo } from '@client/components/BrandLogo';
 import { SecuritySettingsPanel } from '@client/components/security/SecurityModal';
-import { pushAppNotification } from '@client/stores/notifications';
+import { getActiveNotificationUserId, pushAppNotification } from '@client/stores/notifications';
 import { burstSparkles } from '@client/utils/effects';
 import { downloadBlob } from '@client/utils/markdown';
 import type { ResolvedTheme, ThemeMode } from '@client/utils/theme';
@@ -23,48 +36,12 @@ interface SettingsModalProps {
   softGlow: boolean;
   onSetTheme: (next: ThemeMode, evt?: MouseEvent) => void;
   onSetSoftGlow: (next: boolean, evt?: MouseEvent) => void;
+  onUpdateLocale: (next: LocalePreference) => Promise<void>;
   onUserUpdated: (user: AuthUser) => void;
   onDataImported: () => Promise<void>;
   onRequireRelogin: (message: string) => void;
   onClose: () => void;
   onToast: (message: string) => void;
-}
-
-const ACTION_LABELS: Record<string, string> = {
-  cli_init_admin: 'CLI 初始化超级管理员',
-  web_init_admin: '应用端初始化超级管理员',
-  login_success: '密码登录成功',
-  login_2fa_success: '2FA 登录成功',
-  login_recovery_code_success: '恢复码登录成功',
-  login_failed: '登录失败',
-  login_blocked_disabled: '停用账号拦截',
-  login_rate_limited: '登录限流拦截',
-  '2fa_failed': '2FA 校验失败',
-  '2fa_replay_blocked': '2FA 重放拦截',
-  '2fa_rate_limited': '2FA 限流拦截',
-  '2fa_enabled': '开启 2FA',
-  '2fa_disabled': '关闭 2FA',
-  password_changed: '自主修改密码',
-  logout: '退出登录',
-  admin_create_user: '管理员创建成员',
-  admin_disable_user: '管理员停用成员',
-  admin_enable_user: '管理员启用成员',
-  admin_delete_user: '管理员删除成员',
-  admin_reset_password: '管理员重置密码',
-  admin_reset_2fa: '管理员解绑 2FA',
-  admin_export_data: '管理员导出全量数据',
-  admin_import_merge: '管理员合并导入数据',
-  admin_import_overwrite: '管理员覆盖导入并初始化',
-};
-
-function formatTime(ts: number | null): string {
-  if (!ts) return '尚未登录';
-  return new Date(ts).toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
 }
 
 export function SettingsModal({
@@ -74,14 +51,37 @@ export function SettingsModal({
   softGlow,
   onSetTheme,
   onSetSoftGlow,
+  onUpdateLocale,
   onUserUpdated,
   onDataImported,
   onRequireRelogin,
   onClose,
   onToast,
 }: SettingsModalProps) {
+  const { t } = useTranslation(['settings', 'admin', 'data', 'common', 'notifications']);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const isAdmin = currentUser.role === 'admin';
   const [tab, setTab] = useState<SettingsTab>('appearance');
+  const [savingLocale, setSavingLocale] = useState(false);
+
+  const handleSelectLocale = async (next: LocalePreference) => {
+    if (savingLocale) return;
+    setSavingLocale(true);
+    setError(null);
+    try {
+      await onUpdateLocale(next);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setSavingLocale(false);
+    }
+  };
 
   // Users tab state
   const [users, setUsers] = useState<AdminUserItem[]>([]);
@@ -90,6 +90,7 @@ export function SettingsModal({
   const [newUsername, setNewUsername] = useState('');
   const [newDisplayName, setNewDisplayName] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('user');
+  const [newLocale, setNewLocale] = useState<LocalePreference>(() => getActiveLocale());
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deleteConfirmUser, setDeleteConfirmUser] = useState<AdminUserItem | null>(null);
@@ -130,11 +131,11 @@ export function SettingsModal({
       const res = await adminApi.listUsers();
       setUsers(res.users);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '加载成员列表失败');
+      setError(getErrorMessage(err, t('admin:users.errLoadUsers')));
     } finally {
       setUsersLoading(false);
     }
-  }, [isAdmin]);
+  }, [isAdmin, t]);
 
   const loadLogs = useCallback(
     async (page: number) => {
@@ -146,12 +147,12 @@ export function SettingsModal({
         setLogsTotal(res.total);
         setLogsPage(res.page);
       } catch (err) {
-        setError(err instanceof ApiError ? err.message : '加载审计日志失败');
+        setError(getErrorMessage(err, t('admin:audit.errLoadLogs')));
       } finally {
         setLogsLoading(false);
       }
     },
-    [isAdmin],
+    [isAdmin, t],
   );
 
   useEffect(() => {
@@ -175,21 +176,23 @@ export function SettingsModal({
         username: newUsername.trim(),
         displayName: newDisplayName.trim(),
         role: newRole,
+        locale: newLocale,
       });
       setUsers((prev) => [...prev, res.user]);
       setTempCredBanner({
         username: res.user.username,
         password: res.temporaryPassword,
-        label: `成员「${res.user.displayName}」已创建`,
+        label: t('admin:users.tempCredCreatedLabel', { name: res.user.displayName }),
       });
       setNewUsername('');
       setNewDisplayName('');
       setNewRole('user');
+      setNewLocale(getActiveLocale());
       setShowCreate(false);
       burstSparkles(null, softGlow);
-      onToast(`✦ 已创建成员 ${res.user.displayName}`);
+      onToast(t('admin:users.toastCreated', { name: res.user.displayName }));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '创建成员失败');
+      setError(getErrorMessage(err, t('admin:users.errCreateUser')));
     } finally {
       setSubmitting(false);
     }
@@ -203,11 +206,11 @@ export function SettingsModal({
       setUsers((prev) => prev.map((item) => (item.id === u.id ? res.user : item)));
       onToast(
         nextStatus === 'disabled'
-          ? `已停用 ${u.displayName} 并即时吊销其所有活跃会话`
-          : `已重新启用 ${u.displayName}`,
+          ? t('admin:users.toastDisabled', { name: u.displayName })
+          : t('admin:users.toastEnabled', { name: u.displayName }),
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '更新状态失败');
+      setError(getErrorMessage(err, t('admin:users.errUpdateStatus')));
     }
   };
 
@@ -220,9 +223,9 @@ export function SettingsModal({
       await adminApi.deleteUser(target.id);
       setUsers((prev) => prev.filter((item) => item.id !== target.id));
       setDeleteConfirmUser(null);
-      onToast(`已永久删除成员「${target.displayName}」及其全部数据`);
+      onToast(t('admin:users.toastDeleted', { name: target.displayName }));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '删除成员失败');
+      setError(getErrorMessage(err, t('admin:users.errDeleteUser')));
     } finally {
       setDeletingUserId(null);
     }
@@ -235,15 +238,15 @@ export function SettingsModal({
       setTempCredBanner({
         username: u.username,
         password: res.temporaryPassword,
-        label: `已为「${u.displayName}」重置临时密码`,
+        label: t('admin:users.tempCredResetLabel', { name: u.displayName }),
       });
       setUsers((prev) =>
         prev.map((item) => (item.id === u.id ? { ...item, mustChangePassword: true } : item)),
       );
       burstSparkles(evt, softGlow);
-      onToast(`✦ 已重置 ${u.displayName} 的密码并踢下线`);
+      onToast(t('admin:users.toastResetPassword', { name: u.displayName }));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '重置密码失败');
+      setError(getErrorMessage(err, t('admin:users.errResetPassword')));
     }
   };
 
@@ -252,9 +255,9 @@ export function SettingsModal({
     try {
       const res = await adminApi.reset2fa(u.id);
       setUsers((prev) => prev.map((item) => (item.id === u.id ? res.user : item)));
-      onToast(`已为 ${u.displayName} 解绑 2FA`);
+      onToast(t('admin:users.toastReset2fa', { name: u.displayName }));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '解绑 2FA 失败');
+      setError(getErrorMessage(err, t('admin:users.errReset2fa')));
     }
   };
 
@@ -262,62 +265,92 @@ export function SettingsModal({
     if (!tempCredBanner) return;
     try {
       await navigator.clipboard.writeText(
-        `AirNote 账号：${tempCredBanner.username}\n临时密码：${tempCredBanner.password}`,
+        t('admin:users.tempCredClipboard', {
+          username: tempCredBanner.username,
+          password: tempCredBanner.password,
+        }),
       );
       burstSparkles(evt, softGlow);
-      onToast('✦ 已复制账号与临时密码');
+      onToast(t('admin:users.toastCopiedCred'));
     } catch {
-      onToast('复制失败，请手动复制');
+      onToast(t('admin:users.toastCopyFailed'));
     }
   };
 
   const exportVolumes = async (totalVolumes: number, splitMb?: number) => {
+    const expectedUserId = currentUser.id;
     for (let index = 1; index <= totalVolumes; index += 1) {
-      onToast(`正在导出第 ${index}/${totalVolumes} 卷...`);
+      if (!mountedRef.current || getActiveNotificationUserId() !== expectedUserId) return;
+      onToast(t('data:export.toastExportingVolume', { index, total: totalVolumes }));
       const { blob, filename } = await adminApi.exportData({ volume: index, splitMb });
+      if (!mountedRef.current || getActiveNotificationUserId() !== expectedUserId) return;
       downloadBlob(filename, blob);
     }
-    const body = `共 ${totalVolumes} 个分卷文件（part01 为数据卷，其余为附件卷），导入时请一次性全部选中`;
-    onToast(`✦ 已分卷导出 ${totalVolumes} 个备份文件`);
-    pushAppNotification({ title: '已分卷导出应用备份', body, category: 'backup', severity: 'success' });
+    if (!mountedRef.current || getActiveNotificationUserId() !== expectedUserId) return;
+    const body = t('data:export.volumesNotificationBody', { total: totalVolumes });
+    onToast(t('data:export.toastExportedVolumes', { total: totalVolumes }));
+    pushAppNotification({
+      title: t('notifications:items.backupExportedVolumesTitle'),
+      titleKey: 'notifications:items.backupExportedVolumesTitle',
+      body,
+      bodyKey: 'data:export.volumesNotificationBody',
+      bodyParams: { total: totalVolumes },
+      category: 'backup',
+      severity: 'success',
+      persist: false,
+      expectedUserId,
+    });
   };
 
   const handleExportAllData = async (evt: MouseEvent, splitMb?: number) => {
+    const expectedUserId = currentUser.id;
     setError(null);
     setExporting(true);
     try {
       try {
         const { blob, filename } = await adminApi.exportData({ splitMb });
+        if (!mountedRef.current || getActiveNotificationUserId() !== expectedUserId) return;
         downloadBlob(filename, blob);
         burstSparkles(evt, softGlow);
-        onToast(`✦ 已导出应用专用备份「${filename}」`);
+        onToast(t('data:export.toastExportedSingle', { filename }));
         pushAppNotification({
-          title: '已导出应用专用备份',
+          title: t('notifications:items.backupExportedTitle'),
+          titleKey: 'notifications:items.backupExportedTitle',
           body: filename,
           category: 'backup',
           severity: 'success',
+          persist: false,
+          expectedUserId,
         });
       } catch (err) {
         const details = err instanceof ApiError ? (err.details as BackupVolumesRequiredDetails | undefined) : undefined;
         if (err instanceof ApiError && err.code === 'BACKUP_VOLUMES_REQUIRED' && details?.totalVolumes) {
           await exportVolumes(details.totalVolumes, splitMb);
-          burstSparkles(evt, softGlow);
+          if (mountedRef.current && getActiveNotificationUserId() === expectedUserId) {
+            burstSparkles(evt, softGlow);
+          }
           return;
         }
         throw err;
       }
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : '导出数据失败';
+      if (!mountedRef.current || getActiveNotificationUserId() !== expectedUserId) return;
+      const message = getErrorMessage(err, t('data:export.errExportFailed'));
       setError(message);
       pushAppNotification({
-        title: '导出备份失败',
+        title: t('notifications:items.backupExportFailedTitle'),
+        titleKey: 'notifications:items.backupExportFailedTitle',
         body: message,
         category: 'backup',
         severity: 'critical',
         dedupeKey: 'backup:export',
+        persist: false,
+        expectedUserId,
       });
     } finally {
-      setExporting(false);
+      if (mountedRef.current) {
+        setExporting(false);
+      }
     }
   };
 
@@ -342,14 +375,18 @@ export function SettingsModal({
 
     if (importMode === 'overwrite') {
       if (!currentUser.totpEnabled) {
-        setError('覆盖导入属于高危初始化操作，请先开启双因素认证 (2FA)');
+        setError(t('data:import.errNeed2fa'));
         return;
       }
       if (newAdminPassword !== newAdminPasswordConfirm) {
-        setError('两次输入的新管理员密码不一致');
+        setError(t('data:import.errPasswordMismatch'));
         return;
       }
     }
+
+    const expectedUserId = currentUser.id;
+    const isImportSessionAlive = () =>
+      mountedRef.current && getActiveNotificationUserId() === expectedUserId;
 
     setImporting(true);
     try {
@@ -366,17 +403,25 @@ export function SettingsModal({
             }
           : {}),
       });
+      if (!isImportSessionAlive()) return;
 
       if (res.requiresRelogin) {
         const pending = importExtraFiles.length;
-        const msg = `系统已重新初始化并导入数据（${res.stats.users} 位成员，${res.stats.pages} 篇页面），请使用新管理员账号登录${
-          pending > 0 ? `；登录后请在「导入/导出」中继续导入剩余 ${pending} 个附件分卷（合并模式）` : ''
-        }`;
+        const pendingText =
+          pending > 0 ? t('data:import.overwriteReloginPending', { count: pending }) : '';
+        const msg = t('data:import.overwriteReloginMsg', {
+          users: res.stats.users,
+          pages: res.stats.pages,
+          pending: pendingText,
+        });
         pushAppNotification({
-          title: '覆盖导入完成',
+          title: t('notifications:items.backupOverwriteDoneTitle'),
+          titleKey: 'notifications:items.backupOverwriteDoneTitle',
           body: msg,
           category: 'backup',
           severity: 'success',
+          persist: false,
+          expectedUserId,
         });
         onRequireRelogin(`✦ ${msg}`);
         return;
@@ -384,40 +429,64 @@ export function SettingsModal({
 
       let attachmentsRestored = res.mode === 'attachments' ? res.stats.attachments : 0;
       for (let i = 0; i < importExtraFiles.length; i += 1) {
-        onToast(`正在导入附件分卷 ${i + 1}/${importExtraFiles.length}...`);
+        if (!isImportSessionAlive()) return;
+        onToast(
+          t('data:import.toastImportingVolume', {
+            index: i + 1,
+            total: importExtraFiles.length,
+          }),
+        );
         const part = await adminApi.importData({ file: importExtraFiles[i], mode: 'merge' });
+        if (!isImportSessionAlive()) return;
         attachmentsRestored += part.stats.attachments;
       }
 
+      if (!isImportSessionAlive()) return;
       await onDataImported();
+      if (!isImportSessionAlive()) return;
       setImportFile(null);
       setImportExtraFiles([]);
       setImportMode(null);
       const summary =
         res.mode === 'attachments'
-          ? `已补写 ${attachmentsRestored} 个附件`
-          : `新增 ${res.stats.users} 位成员、${res.stats.notebooks} 本笔记本、${res.stats.pages} 篇页面${
-              attachmentsRestored > 0 ? `，补写 ${attachmentsRestored} 个分卷附件` : ''
-            }`;
-      onToast(`✦ 合并导入完成：${summary}`);
+          ? t('data:import.summaryAttachmentsOnly', { attachments: attachmentsRestored })
+          : t('data:import.summaryMerged', {
+              users: res.stats.users,
+              notebooks: res.stats.notebooks,
+              pages: res.stats.pages,
+              extra:
+                attachmentsRestored > 0
+                  ? t('data:import.summaryExtraAttachments', { attachments: attachmentsRestored })
+                  : '',
+            });
+      onToast(t('data:import.toastMergeDone', { summary }));
       pushAppNotification({
-        title: '合并导入完成',
+        title: t('notifications:items.backupMergeDoneTitle'),
+        titleKey: 'notifications:items.backupMergeDoneTitle',
         body: summary,
         category: 'backup',
         severity: 'success',
+        persist: false,
+        expectedUserId: currentUser.id,
       });
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : '导入数据失败，请检查文件或验证信息';
+      if (!mountedRef.current || getActiveNotificationUserId() !== currentUser.id) return;
+      const message = getErrorMessage(err, t('data:import.errImportFailed'));
       setError(message);
       pushAppNotification({
-        title: '导入备份失败',
+        title: t('notifications:items.backupImportFailedTitle'),
+        titleKey: 'notifications:items.backupImportFailedTitle',
         body: message,
         category: 'backup',
         severity: 'critical',
         dedupeKey: 'backup:import',
+        persist: false,
+        expectedUserId: currentUser.id,
       });
     } finally {
-      setImporting(false);
+      if (mountedRef.current) {
+        setImporting(false);
+      }
     }
   };
 
@@ -439,11 +508,9 @@ export function SettingsModal({
           style={{ borderBottom: '1px solid var(--border-soft)' }}
         >
           <div className="min-w-0">
-            <h3 className="text-base font-extrabold truncate">设置</h3>
+            <h3 className="text-base font-extrabold truncate">{t('settings:title')}</h3>
             <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-              {isAdmin
-                ? '外观设置 · 密码与 2FA · 用户管理 · 安全审计日志 · 导入/导出'
-                : '外观设置 · 修改密码与 2FA 安全设置'}
+              {isAdmin ? t('settings:subtitleAdmin') : t('settings:subtitleUser')}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -451,18 +518,22 @@ export function SettingsModal({
               <button
                 type="button"
                 onClick={() => {
-                  setShowCreate((prev) => !prev);
+                  setShowCreate((prev) => {
+                    const next = !prev;
+                    if (next) setNewLocale(getActiveLocale());
+                    return next;
+                  });
                   setError(null);
                 }}
                 className="btn-crystal px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
               >
-                {showCreate ? '收起表单' : '+ 创建成员'}
+                {showCreate ? t('admin:users.collapseForm') : t('admin:users.createToggle')}
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
-              aria-label="关闭"
+              aria-label={t('common:actions.close')}
               className="w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer"
               style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
             >
@@ -488,7 +559,7 @@ export function SettingsModal({
               color: tab === 'appearance' ? 'var(--brand)' : 'var(--text-secondary)',
             }}
           >
-            外观设置
+            {t('settings:tabs.appearance')}
           </button>
           <button
             type="button"
@@ -502,7 +573,7 @@ export function SettingsModal({
               color: tab === 'security' ? 'var(--brand)' : 'var(--text-secondary)',
             }}
           >
-            密码与 2FA
+            {t('settings:tabs.security')}
           </button>
           {isAdmin && (
             <>
@@ -518,7 +589,9 @@ export function SettingsModal({
                   color: tab === 'users' ? 'var(--brand)' : 'var(--text-secondary)',
                 }}
               >
-                用户管理{users.length > 0 ? ` (${users.length})` : ''}
+                {users.length > 0
+                  ? t('settings:tabs.usersCount', { count: users.length })
+                  : t('settings:tabs.users')}
               </button>
               <button
                 type="button"
@@ -533,7 +606,7 @@ export function SettingsModal({
                   color: tab === 'audit' ? 'var(--brand)' : 'var(--text-secondary)',
                 }}
               >
-                安全审计日志
+                {t('settings:tabs.audit')}
               </button>
               <button
                 type="button"
@@ -547,7 +620,7 @@ export function SettingsModal({
                   color: tab === 'data' ? 'var(--brand)' : 'var(--text-secondary)',
                 }}
               >
-                导入/导出
+                {t('settings:tabs.data')}
               </button>
             </>
           )}
@@ -563,7 +636,7 @@ export function SettingsModal({
               color: tab === 'about' ? 'var(--brand)' : 'var(--text-secondary)',
             }}
           >
-            关于
+            {t('settings:tabs.about')}
           </button>
         </div>
 
@@ -594,9 +667,9 @@ export function SettingsModal({
                 }}
               >
                 <div>
-                  <div className="text-sm font-bold">深浅外观</div>
+                  <div className="text-sm font-bold">{t('settings:appearance.themeTitle')}</div>
                   <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    在清爽明亮的「冰晶晨露」与静谧深邃的「星钻夜幕」之间自由切换，或自动跟随系统外观
+                    {t('settings:appearance.themeDesc')}
                   </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -616,13 +689,13 @@ export function SettingsModal({
                           className="text-[10px] font-bold px-2 py-0.5 rounded-full"
                           style={{ background: 'var(--brand)', color: '#fff' }}
                         >
-                          当前
+                          {t('common:status.current')}
                         </span>
                       )}
                     </div>
-                    <div className="text-xs font-extrabold">冰晶晨露（浅色）</div>
+                    <div className="text-xs font-extrabold">{t('settings:appearance.themeLightTitle')}</div>
                     <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                      通透明亮，适合白天阅读与整理
+                      {t('settings:appearance.themeLightDesc')}
                     </div>
                   </button>
 
@@ -642,13 +715,13 @@ export function SettingsModal({
                           className="text-[10px] font-bold px-2 py-0.5 rounded-full"
                           style={{ background: 'var(--brand)', color: '#fff' }}
                         >
-                          当前
+                          {t('common:status.current')}
                         </span>
                       )}
                     </div>
-                    <div className="text-xs font-extrabold">星钻夜幕（深色）</div>
+                    <div className="text-xs font-extrabold">{t('settings:appearance.themeDarkTitle')}</div>
                     <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                      深邃低眩光，适合夜间沉浸书写
+                      {t('settings:appearance.themeDarkDesc')}
                     </div>
                   </button>
 
@@ -668,13 +741,18 @@ export function SettingsModal({
                           className="text-[10px] font-bold px-2 py-0.5 rounded-full"
                           style={{ background: 'var(--brand)', color: '#fff' }}
                         >
-                          当前
+                          {t('common:status.current')}
                         </span>
                       )}
                     </div>
-                    <div className="text-xs font-extrabold">跟随系统（自动）</div>
+                    <div className="text-xs font-extrabold">{t('settings:appearance.themeAutoTitle')}</div>
                     <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                      自动跟随设备外观（当前：{resolvedTheme === 'dark' ? '深色' : '浅色'}）
+                      {t('settings:appearance.themeAutoDesc', {
+                        mode:
+                          resolvedTheme === 'dark'
+                            ? t('settings:appearance.modeDark')
+                            : t('settings:appearance.modeLight'),
+                      })}
                     </div>
                   </button>
                 </div>
@@ -689,9 +767,9 @@ export function SettingsModal({
                 }}
               >
                 <div>
-                  <div className="text-sm font-bold">光效强度</div>
+                  <div className="text-sm font-bold">{t('settings:appearance.glowTitle')}</div>
                   <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                    控制极光背景、琉璃折光边框、光标镜面高光与星光粒子的呈现强度
+                    {t('settings:appearance.glowDesc')}
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
@@ -711,13 +789,13 @@ export function SettingsModal({
                           className="text-[10px] font-bold px-2 py-0.5 rounded-full"
                           style={{ background: 'var(--brand)', color: '#fff' }}
                         >
-                          当前
+                          {t('common:status.current')}
                         </span>
                       )}
                     </div>
-                    <div className="text-xs font-extrabold">璀璨琉璃（强光效）</div>
+                    <div className="text-xs font-extrabold">{t('settings:appearance.glowVividTitle')}</div>
                     <div className="text-[11px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                      饱满流光极光、高饱和折光边框、光标高光追踪与星尘粒子
+                      {t('settings:appearance.glowVividDesc')}
                     </div>
                   </button>
 
@@ -737,15 +815,96 @@ export function SettingsModal({
                           className="text-[10px] font-bold px-2 py-0.5 rounded-full"
                           style={{ background: 'var(--brand)', color: '#fff' }}
                         >
-                          当前
+                          {t('common:status.current')}
                         </span>
                       )}
                     </div>
-                    <div className="text-xs font-extrabold">柔和护眼（极简光效）</div>
+                    <div className="text-xs font-extrabold">{t('settings:appearance.glowSoftTitle')}</div>
                     <div className="text-[11px] mt-0.5 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                      大幅淡化极光背景、关闭粒子与光标高光，纯净磨砂更专注
+                      {t('settings:appearance.glowSoftDesc')}
                     </div>
                   </button>
+                </div>
+              </div>
+
+              {/* Language */}
+              <div
+                className="p-4 rounded-2xl space-y-3"
+                style={{
+                  background: 'var(--glass-subtle)',
+                  border: '1px solid var(--border-soft)',
+                }}
+              >
+                <div>
+                  <div className="text-sm font-bold">{t('settings:appearance.languageTitle')}</div>
+                  <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                    {t('settings:appearance.languageDesc')}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <button
+                    type="button"
+                    disabled={savingLocale}
+                    onClick={() => void handleSelectLocale(null)}
+                    className="p-3.5 rounded-2xl text-left cursor-pointer transition-all disabled:opacity-60"
+                    style={{
+                      background: currentUser.locale === null ? 'var(--brand-soft)' : 'var(--glass-input)',
+                      border: `1.5px solid ${currentUser.locale === null ? 'var(--brand)' : 'var(--border-soft)'}`,
+                    }}
+                  >
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-base">🌐</span>
+                      {currentUser.locale === null && (
+                        <span
+                          className="text-[10px] font-bold px-2 py-0.5 rounded-full"
+                          style={{ background: 'var(--brand)', color: '#fff' }}
+                        >
+                          {t('common:status.current')}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs font-extrabold">{t('common:language.followBrowser')}</div>
+                    <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                      {t('common:language.followBrowserDesc')}
+                    </div>
+                  </button>
+
+                  {LOCALE_OPTIONS.map((opt) => {
+                    const active = currentUser.locale === opt.code;
+                    return (
+                      <button
+                        key={opt.code}
+                        type="button"
+                        disabled={savingLocale}
+                        onClick={() => void handleSelectLocale(opt.code)}
+                        className="p-3.5 rounded-2xl text-left cursor-pointer transition-all disabled:opacity-60"
+                        style={{
+                          background: active ? 'var(--brand-soft)' : 'var(--glass-input)',
+                          border: `1.5px solid ${active ? 'var(--brand)' : 'var(--border-soft)'}`,
+                        }}
+                      >
+                        <div className="flex items-center justify-between mb-1.5">
+                          <span className="text-xs font-extrabold px-1.5 py-0.5 rounded-md" style={{ background: 'var(--glass-subtle)' }}>
+                            {opt.shortLabel}
+                          </span>
+                          {active && (
+                            <span
+                              className="text-[10px] font-bold px-2 py-0.5 rounded-full"
+                              style={{ background: 'var(--brand)', color: '#fff' }}
+                            >
+                              {t('common:status.current')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs font-extrabold" lang={opt.code}>
+                          {opt.nativeName}
+                        </div>
+                        <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
+                          {opt.code}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -774,7 +933,7 @@ export function SettingsModal({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-extrabold text-emerald-500">
-                      ✦ {tempCredBanner.label}（临时密码仅显示一次）
+                      {t('admin:users.tempCredHeader', { label: tempCredBanner.label })}
                     </span>
                     <button
                       type="button"
@@ -788,11 +947,15 @@ export function SettingsModal({
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="font-mono-num text-xs space-y-0.5">
                       <div>
-                        <span style={{ color: 'var(--text-muted)' }}>账号：</span>
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          {t('admin:users.tempCredAccountLabel')}
+                        </span>
                         <strong>{tempCredBanner.username}</strong>
                       </div>
                       <div>
-                        <span style={{ color: 'var(--text-muted)' }}>临时密码：</span>
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          {t('admin:users.tempCredPasswordLabel')}
+                        </span>
                         <strong className="select-all">{tempCredBanner.password}</strong>
                       </div>
                     </div>
@@ -802,7 +965,7 @@ export function SettingsModal({
                       className="px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
                       style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                     >
-                      一键复制分发
+                      {t('admin:users.tempCredCopyButton')}
                     </button>
                   </div>
                 </div>
@@ -820,10 +983,17 @@ export function SettingsModal({
                     <span className="text-base leading-none mt-0.5">⚠️</span>
                     <div className="space-y-1">
                       <div className="text-xs font-extrabold text-rose-500">
-                        危险操作：确认永久删除成员「{deleteConfirmUser.displayName} ({deleteConfirmUser.username})」？
+                        {t('admin:users.deleteConfirmTitle', {
+                          name: deleteConfirmUser.displayName,
+                          username: deleteConfirmUser.username,
+                        })}
                       </div>
                       <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                        删除后将<strong>立即且永久清除该用户账号及其所有数据</strong>（包括其全部笔记本、分区、页面、私有附件与活跃登录会话），操作<strong>不可撤销</strong>。
+                        {t('admin:users.deleteConfirmPrefix')}
+                        <strong>{t('admin:users.deleteConfirmStrong1')}</strong>
+                        {t('admin:users.deleteConfirmMid')}
+                        <strong>{t('admin:users.deleteConfirmStrong2')}</strong>
+                        {t('admin:users.deleteConfirmSuffix')}
                       </div>
                     </div>
                   </div>
@@ -835,7 +1005,7 @@ export function SettingsModal({
                       className="px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
                       style={{ background: 'var(--glass-input)', color: 'var(--text-secondary)' }}
                     >
-                      取消
+                      {t('common:actions.cancel')}
                     </button>
                     <button
                       type="button"
@@ -844,7 +1014,9 @@ export function SettingsModal({
                       className="px-4 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer disabled:opacity-60"
                       style={{ background: '#e11d48' }}
                     >
-                      {deletingUserId ? '正在删除...' : '确认永久删除'}
+                      {deletingUserId
+                        ? t('admin:users.deleting')
+                        : t('admin:users.confirmPermanentDelete')}
                     </button>
                   </div>
                 </div>
@@ -859,14 +1031,14 @@ export function SettingsModal({
                     border: '1px solid var(--callout-border)',
                   }}
                 >
-                  <div className="text-xs font-bold">创建新受邀成员（系统自动生成一次性强密码）</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="text-xs font-bold">{t('admin:users.createTitle')}</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <input
                       type="text"
                       required
                       value={newDisplayName}
                       onChange={(e) => setNewDisplayName(e.target.value)}
-                      placeholder="成员姓名（如：陈默）"
+                      placeholder={t('admin:users.displayNamePlaceholder')}
                       className="px-3.5 py-2 rounded-xl text-[16px] sm:text-xs outline-none"
                       style={{
                         background: 'var(--glass-input)',
@@ -879,7 +1051,7 @@ export function SettingsModal({
                       required
                       value={newUsername}
                       onChange={(e) => setNewUsername(e.target.value)}
-                      placeholder="登录账号 / 邮箱"
+                      placeholder={t('admin:users.usernamePlaceholder')}
                       className="px-3.5 py-2 rounded-xl text-[16px] sm:text-xs outline-none"
                       style={{
                         background: 'var(--glass-input)',
@@ -897,8 +1069,27 @@ export function SettingsModal({
                         color: 'var(--text-primary)',
                       }}
                     >
-                      <option value="user">普通成员</option>
-                      <option value="admin">管理员</option>
+                      <option value="user">{t('admin:users.roleMember')}</option>
+                      <option value="admin">{t('admin:users.roleAdmin')}</option>
+                    </select>
+                    <select
+                      value={newLocale ?? ''}
+                      onChange={(e) =>
+                        setNewLocale((e.target.value || null) as LocalePreference)
+                      }
+                      className="px-3.5 py-2 rounded-xl text-[16px] sm:text-xs outline-none"
+                      style={{
+                        background: 'var(--glass-input)',
+                        border: '1px solid var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <option value="">{t('admin:users.localeFollowBrowser')}</option>
+                      {LOCALE_OPTIONS.map((opt) => (
+                        <option key={opt.code} value={opt.code}>
+                          {opt.nativeName}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div className="flex justify-end gap-2">
@@ -908,14 +1099,14 @@ export function SettingsModal({
                       className="px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
                       style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
                     >
-                      取消
+                      {t('common:actions.cancel')}
                     </button>
                     <button
                       type="submit"
                       disabled={submitting}
                       className="btn-crystal px-4 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
                     >
-                      {submitting ? '创建中...' : '确认创建并生成密码'}
+                      {submitting ? t('admin:users.creating') : t('admin:users.confirmCreate')}
                     </button>
                   </div>
                 </form>
@@ -923,7 +1114,7 @@ export function SettingsModal({
 
               {usersLoading ? (
                 <div className="py-12 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  正在加载成员列表...
+                  {t('admin:users.loading')}
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -950,7 +1141,7 @@ export function SettingsModal({
                                   className="px-1.5 py-0.5 rounded text-[10px] font-semibold"
                                   style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                                 >
-                                  管理员
+                                  {t('admin:users.badgeAdmin')}
                                 </span>
                               )}
                               <span
@@ -962,14 +1153,16 @@ export function SettingsModal({
                                   color: u.totpEnabled ? '#10b981' : 'var(--text-muted)',
                                 }}
                               >
-                                {u.totpEnabled ? '2FA 已开启' : '未开 2FA'}
+                                {u.totpEnabled
+                                  ? t('admin:users.badge2faOn')
+                                  : t('admin:users.badge2faOff')}
                               </span>
                               {u.status === 'disabled' && (
                                 <span
                                   className="px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-500"
                                   style={{ background: 'rgba(244, 63, 94, 0.12)' }}
                                 >
-                                  已停用
+                                  {t('admin:users.badgeDisabled')}
                                 </span>
                               )}
                             </div>
@@ -977,7 +1170,12 @@ export function SettingsModal({
                               className="text-[11px] font-mono-num truncate mt-0.5"
                               style={{ color: 'var(--text-muted)' }}
                             >
-                              {u.username} · 最近登录：{formatTime(u.lastLoginAt)}
+                              {t('admin:users.lastLogin', {
+                                username: u.username,
+                                time: u.lastLoginAt
+                                  ? formatShortDateTime(u.lastLoginAt)
+                                  : t('common:time.neverLoggedIn'),
+                              })}
                             </div>
                           </div>
                         </div>
@@ -993,7 +1191,7 @@ export function SettingsModal({
                               color: 'var(--text-secondary)',
                             }}
                           >
-                            重置密码
+                            {t('admin:users.resetPassword')}
                           </button>
                           {u.totpEnabled && (
                             <button
@@ -1002,7 +1200,7 @@ export function SettingsModal({
                               className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold cursor-pointer"
                               style={{ background: 'rgba(245, 158, 11, 0.12)', color: '#d97706' }}
                             >
-                              解绑 2FA
+                              {t('admin:users.reset2fa')}
                             </button>
                           )}
                           {!isSelf && (
@@ -1019,7 +1217,9 @@ export function SettingsModal({
                                   color: u.status === 'active' ? '#d97706' : '#10b981',
                                 }}
                               >
-                                {u.status === 'active' ? '停用' : '启用'}
+                                {u.status === 'active'
+                                  ? t('admin:users.disable')
+                                  : t('admin:users.enable')}
                               </button>
                               <button
                                 type="button"
@@ -1033,7 +1233,7 @@ export function SettingsModal({
                                   color: '#f43f5e',
                                 }}
                               >
-                                删除
+                                {t('common:actions.delete')}
                               </button>
                             </>
                           )}
@@ -1051,11 +1251,11 @@ export function SettingsModal({
             <>
               {logsLoading ? (
                 <div className="py-12 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  正在加载审计日志...
+                  {t('admin:audit.loading')}
                 </div>
               ) : logs.length === 0 ? (
                 <div className="py-12 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  暂无安全审计记录
+                  {t('admin:audit.empty')}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -1071,7 +1271,9 @@ export function SettingsModal({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
-                            {ACTION_LABELS[item.action] || item.action}
+                            {t(`admin:audit.actions.${item.action}`, {
+                              defaultValue: item.action,
+                            })}
                           </span>
                           <span
                             className="font-mono-num text-[10px] px-1.5 py-0.5 rounded"
@@ -1084,10 +1286,10 @@ export function SettingsModal({
                           className="text-[11px] mt-0.5 truncate"
                           style={{ color: 'var(--text-secondary)' }}
                         >
-                          操作者：
+                          {t('admin:audit.actorLabel')}
                           {item.actorDisplayName
                             ? `${item.actorDisplayName} (${item.actorUsername})`
-                            : '系统 / 未登录'}
+                            : t('admin:audit.actorSystem')}
                           {item.targetInfo ? ` · ${item.targetInfo}` : ''}
                         </div>
                       </div>
@@ -1095,7 +1297,7 @@ export function SettingsModal({
                         className="font-mono-num text-[11px] shrink-0 sm:text-right"
                         style={{ color: 'var(--text-muted)' }}
                       >
-                        <div>{formatTime(item.createdAt)}</div>
+                        <div>{formatShortDateTime(item.createdAt)}</div>
                         <div>IP: {item.ipAddress || '-'}</div>
                       </div>
                     </div>
@@ -1106,7 +1308,11 @@ export function SettingsModal({
               {logsTotal > PAGE_SIZE && (
                 <div className="flex items-center justify-between pt-2 text-xs">
                   <span style={{ color: 'var(--text-muted)' }}>
-                    共 {logsTotal} 条 · 第 {logsPage} / {totalPages} 页
+                    {t('admin:audit.pagination', {
+                      total: logsTotal,
+                      page: logsPage,
+                      totalPages,
+                    })}
                   </span>
                   <div className="flex gap-2">
                     <button
@@ -1116,7 +1322,7 @@ export function SettingsModal({
                       className="px-3 py-1 rounded-xl font-semibold cursor-pointer disabled:opacity-40"
                       style={{ background: 'var(--glass-subtle)' }}
                     >
-                      上一页
+                      {t('admin:audit.prevPage')}
                     </button>
                     <button
                       type="button"
@@ -1125,7 +1331,7 @@ export function SettingsModal({
                       className="px-3 py-1 rounded-xl font-semibold cursor-pointer disabled:opacity-40"
                       style={{ background: 'var(--glass-subtle)' }}
                     >
-                      下一页
+                      {t('admin:audit.nextPage')}
                     </button>
                   </div>
                 </div>
@@ -1145,9 +1351,11 @@ export function SettingsModal({
                 }}
               >
                 <div className="space-y-1">
-                  <div className="text-sm font-bold">导出全部应用数据</div>
+                  <div className="text-sm font-bold">{t('data:export.title')}</div>
                   <div className="text-[11px] leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-                    打包导出全量成员、笔记本、分区、页面、附件与审计日志，生成 AirNote 专属加密格式（<code className="font-mono-num">.airnote</code>），仅限本应用识别与恢复。
+                    {t('data:export.descPrefix')}
+                    <code className="font-mono-num">.airnote</code>
+                    {t('data:export.descSuffix')}
                   </div>
                 </div>
                 <button
@@ -1156,17 +1364,17 @@ export function SettingsModal({
                   onClick={(e) => void handleExportAllData(e)}
                   className="btn-crystal px-4 py-2 rounded-xl text-xs font-bold cursor-pointer shrink-0"
                 >
-                  {exporting ? '正在打包导出...' : '↓ 导出全部数据'}
+                  {exporting ? t('data:export.exporting') : t('data:export.button')}
                 </button>
                 <button
                   type="button"
                   disabled={exporting}
                   onClick={(e) => void handleExportAllData(e, 30)}
-                  title="按每卷附件约 30 MB 分卷导出，用于迁移到 Cloudflare 免费版实例"
+                  title={t('data:export.splitTitle')}
                   className="px-3 py-2 rounded-xl text-[11px] font-semibold cursor-pointer shrink-0"
                   style={{ background: 'var(--glass-input)', border: '1px solid var(--border-soft)' }}
                 >
-                  分卷导出
+                  {t('data:export.splitButton')}
                 </button>
               </div>
 
@@ -1179,9 +1387,11 @@ export function SettingsModal({
                 }}
               >
                 <div className="space-y-1">
-                  <div className="text-sm font-bold">导入应用数据</div>
+                  <div className="text-sm font-bold">{t('data:import.title')}</div>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    请选择由 AirNote 导出的专用备份文件（<code className="font-mono-num">.airnote</code>）。
+                    {t('data:import.descPrefix')}
+                    <code className="font-mono-num">.airnote</code>
+                    {t('data:import.descSuffix')}
                   </div>
                 </div>
 
@@ -1194,7 +1404,7 @@ export function SettingsModal({
                       color: 'var(--text-primary)',
                     }}
                   >
-                    <span>📁 选择 .airnote 备份文件</span>
+                    <span>{t('data:import.pickFile')}</span>
                     <input
                       type="file"
                       accept=".airnote,application/octet-stream"
@@ -1208,15 +1418,19 @@ export function SettingsModal({
                       className="ml-3 text-xs font-mono-num"
                       style={{ color: 'var(--brand)' }}
                     >
-                      已选择：{importFile.name} ({(importFile.size / 1024).toFixed(1)} KB)
-                      {importExtraFiles.length > 0 && `，另含 ${importExtraFiles.length} 个附件分卷`}
+                      {t('data:import.selectedFile', {
+                        name: importFile.name,
+                        sizeKb: (importFile.size / 1024).toFixed(1),
+                      })}
+                      {importExtraFiles.length > 0 &&
+                        t('data:import.selectedExtra', { count: importExtraFiles.length })}
                     </span>
                   )}
                 </div>
 
                 {importFile && (
                   <div className="space-y-3 pt-2" style={{ borderTop: '1px solid var(--border-soft)' }}>
-                    <div className="text-xs font-bold">是否覆盖当前数据？</div>
+                    <div className="text-xs font-bold">{t('data:import.modeQuestion')}</div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <button
                         type="button"
@@ -1231,9 +1445,9 @@ export function SettingsModal({
                           border: `1.5px solid ${importMode === 'merge' ? 'var(--brand)' : 'var(--border-soft)'}`,
                         }}
                       >
-                        <div className="text-xs font-extrabold">不覆盖 · 合并导入</div>
+                        <div className="text-xs font-extrabold">{t('data:import.mergeTitle')}</div>
                         <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                          保留当前所有数据，仅补充导入备份中尚未存在的记录与附件
+                          {t('data:import.mergeDesc')}
                         </div>
                       </button>
 
@@ -1253,10 +1467,10 @@ export function SettingsModal({
                         }}
                       >
                         <div className="text-xs font-extrabold text-rose-500">
-                          覆盖当前数据（危险操作）
+                          {t('data:import.overwriteTitle')}
                         </div>
                         <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                          相当于重新初始化系统，需 2FA 安全确认并设置新管理员信息
+                          {t('data:import.overwriteDesc')}
                         </div>
                       </button>
                     </div>
@@ -1268,7 +1482,7 @@ export function SettingsModal({
                           disabled={importing}
                           className="btn-crystal px-4 py-2 rounded-xl text-xs font-bold cursor-pointer"
                         >
-                          {importing ? '正在合并导入...' : '开始合并导入'}
+                          {importing ? t('data:import.merging') : t('data:import.startMerge')}
                         </button>
                       </form>
                     )}
@@ -1283,7 +1497,7 @@ export function SettingsModal({
                         }}
                       >
                         <div className="text-xs font-extrabold text-rose-500">
-                          ⚠️ 危险操作警告：覆盖导入将清空当前系统所有数据、附件与登录会话，相当于重新初始化系统！
+                          {t('data:import.overwriteWarning')}
                         </div>
 
                         {!currentUser.totpEnabled ? (
@@ -1292,10 +1506,10 @@ export function SettingsModal({
                             style={{ background: 'var(--glass-elevated)' }}
                           >
                             <div className="text-xs font-bold text-amber-500">
-                              您的管理员账号尚未开启双因素认证 (2FA)
+                              {t('data:import.need2faTitle')}
                             </div>
                             <div className="text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                              为防止误操作或越权清空数据，执行覆盖导入前必须先开启 2FA 并完成动态验证码校验。
+                              {t('data:import.need2faDesc')}
                             </div>
                             <button
                               type="button"
@@ -1306,7 +1520,7 @@ export function SettingsModal({
                               className="px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
                               style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                             >
-                              前往开启 2FA →
+                              {t('data:import.goEnable2fa')}
                             </button>
                           </div>
                         ) : (
@@ -1315,7 +1529,7 @@ export function SettingsModal({
                             <div className="space-y-2">
                               <div className="flex items-center justify-between">
                                 <span className="text-xs font-bold">
-                                  1. 管理员 2FA 安全确认
+                                  {t('data:import.step1Title')}
                                 </span>
                                 <button
                                   type="button"
@@ -1326,7 +1540,9 @@ export function SettingsModal({
                                   className="text-[11px] font-semibold cursor-pointer"
                                   style={{ color: 'var(--brand)' }}
                                 >
-                                  {useRecoveryCode ? '改用 6 位动态验证码' : '使用备用恢复码'}
+                                  {useRecoveryCode
+                                    ? t('data:import.useTotp')
+                                    : t('data:import.useRecovery')}
                                 </button>
                               </div>
                               <input
@@ -1337,8 +1553,8 @@ export function SettingsModal({
                                 onChange={(e) => setTotpCode(e.target.value)}
                                 placeholder={
                                   useRecoveryCode
-                                    ? '输入 8 位备用恢复码（如 ABCD-EFGH）'
-                                    : '输入当前管理员 6 位动态验证码'
+                                    ? t('data:import.recoveryPlaceholder')
+                                    : t('data:import.totpPlaceholder')
                                 }
                                 className="w-full px-3.5 py-2 rounded-xl text-[16px] sm:text-xs font-mono-num outline-none"
                                 style={{
@@ -1352,7 +1568,7 @@ export function SettingsModal({
                             {/* Step 2: New Admin Info */}
                             <div className="space-y-2">
                               <div className="text-xs font-bold">
-                                2. 填写初始化后的新管理员信息
+                                {t('data:import.step2Title')}
                               </div>
                               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                 <input
@@ -1360,7 +1576,7 @@ export function SettingsModal({
                                   required
                                   value={newAdminUsername}
                                   onChange={(e) => setNewAdminUsername(e.target.value)}
-                                  placeholder="新管理员登录账号"
+                                  placeholder={t('data:import.newAdminUsernamePlaceholder')}
                                   className="px-3.5 py-2 rounded-xl text-[16px] sm:text-xs outline-none"
                                   style={{
                                     background: 'var(--glass-input)',
@@ -1373,7 +1589,7 @@ export function SettingsModal({
                                   required
                                   value={newAdminDisplayName}
                                   onChange={(e) => setNewAdminDisplayName(e.target.value)}
-                                  placeholder="新管理员显示姓名"
+                                  placeholder={t('data:import.newAdminDisplayNamePlaceholder')}
                                   className="px-3.5 py-2 rounded-xl text-[16px] sm:text-xs outline-none"
                                   style={{
                                     background: 'var(--glass-input)',
@@ -1387,7 +1603,7 @@ export function SettingsModal({
                                   minLength={8}
                                   value={newAdminPassword}
                                   onChange={(e) => setNewAdminPassword(e.target.value)}
-                                  placeholder="新管理员密码（至少 8 位）"
+                                  placeholder={t('data:import.newAdminPasswordPlaceholder')}
                                   className="px-3.5 py-2 rounded-xl text-[16px] sm:text-xs outline-none"
                                   style={{
                                     background: 'var(--glass-input)',
@@ -1401,7 +1617,7 @@ export function SettingsModal({
                                   minLength={8}
                                   value={newAdminPasswordConfirm}
                                   onChange={(e) => setNewAdminPasswordConfirm(e.target.value)}
-                                  placeholder="再次确认新管理员密码"
+                                  placeholder={t('data:import.newAdminPasswordConfirmPlaceholder')}
                                   className="px-3.5 py-2 rounded-xl text-[16px] sm:text-xs outline-none"
                                   style={{
                                     background: 'var(--glass-input)',
@@ -1423,7 +1639,7 @@ export function SettingsModal({
                                   color: 'var(--text-secondary)',
                                 }}
                               >
-                                取消
+                                {t('common:actions.cancel')}
                               </button>
                               <button
                                 type="submit"
@@ -1431,7 +1647,9 @@ export function SettingsModal({
                                 className="px-4 py-2 rounded-xl text-xs font-bold text-white cursor-pointer disabled:opacity-60"
                                 style={{ background: '#e11d48' }}
                               >
-                                {importing ? '正在初始化并导入...' : '确认初始化并覆盖导入'}
+                                {importing
+                                  ? t('data:import.overwriting')
+                                  : t('data:import.confirmOverwrite')}
                               </button>
                             </div>
                           </>
@@ -1454,14 +1672,14 @@ export function SettingsModal({
                   className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold font-mono-num"
                   style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                 >
-                  Version {__APP_VERSION__}
+                  {t('settings:about.versionBadge', { version: __APP_VERSION__ })}
                 </div>
               </div>
               <p
                 className="text-xs leading-relaxed max-w-md"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                轻盈、私密、私有化部署的个人与受邀小团队网络记事本。采用笔记本 → 分区 → 页面 / 子页面三级结构，支持双因素认证 (2FA)、用户数据严格隔离与全文实时检索。
+                {t('settings:about.description')}
               </p>
               <div
                 className="w-full max-w-md p-4 rounded-2xl grid grid-cols-2 gap-3 text-left text-xs"
@@ -1472,27 +1690,29 @@ export function SettingsModal({
               >
                 <div>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    当前版本
+                    {t('settings:about.currentVersionLabel')}
                   </div>
                   <div className="font-mono-num font-bold mt-0.5">v{__APP_VERSION__}</div>
                 </div>
                 <div>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    数据存储
+                    {t('settings:about.storageLabel')}
                   </div>
-                  <div className="font-bold mt-0.5">私有化 SQLite + FTS5</div>
+                  <div className="font-bold mt-0.5">{t('settings:about.storageValue')}</div>
                 </div>
                 <div>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    安全隔离
+                    {t('settings:about.securityLabel')}
                   </div>
-                  <div className="font-bold mt-0.5">独立账号隔离 · TOTP 2FA</div>
+                  <div className="font-bold mt-0.5">{t('settings:about.securityValue')}</div>
                 </div>
                 <div>
                   <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    备份格式
+                    {t('settings:about.backupFormatLabel')}
                   </div>
-                  <div className="font-mono-num font-bold mt-0.5">.airnote / Markdown</div>
+                  <div className="font-mono-num font-bold mt-0.5">
+                    {t('settings:about.backupFormatValue')}
+                  </div>
                 </div>
               </div>
             </div>

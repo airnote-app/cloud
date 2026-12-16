@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { AlertTriangle, Copy, RefreshCw, ShieldAlert } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import type { PageDetail } from '@shared/types';
-import { type RemoteConflictState, formatRelativeTime } from '@client/stores/useWorkspace';
+import { formatRelativeTime } from '@client/i18n/format';
+import type { RemoteConflictState } from '@client/stores/useWorkspace';
 import { copyTextToClipboard } from '@client/utils/markdown';
 
 interface RemoteConflictModalProps {
@@ -19,6 +21,7 @@ export function RemoteConflictModal({
   onKeepLocal,
   onToast,
 }: RemoteConflictModalProps) {
+  const { t } = useTranslation(['notifications', 'workspace']);
   const [busy, setBusy] = useState<'remote' | 'local' | null>(null);
 
   const isDeleted = conflict.kind === 'deleted';
@@ -28,7 +31,7 @@ export function RemoteConflictModal({
     if (!localPage) return;
     const text = [localPage.title, localPage.contentText].filter(Boolean).join('\n\n');
     const ok = await copyTextToClipboard(text || '');
-    onToast(ok ? '✦ 已复制当前页面本地内容到剪贴板' : '复制失败，请手动复制');
+    onToast(ok ? t('notifications:conflict.toastCopiedLocal') : t('notifications:conflict.toastCopyFailed'));
   };
 
   const handleLoadRemote = async () => {
@@ -88,19 +91,19 @@ export function RemoteConflictModal({
           <div className="min-w-0 flex-1">
             <h3 id="remote-conflict-title" className="text-base font-extrabold">
               {isDeleted
-                ? '当前页面已在其他设备被删除'
+                ? t('notifications:conflict.titleDeleted')
                 : conflict.hasLocalChanges
-                  ? '检测到多端编辑冲突'
-                  : '其他设备已更新当前页面'}
+                  ? t('notifications:conflict.titleConflict')
+                  : t('notifications:conflict.titleUpdated')}
             </h3>
             <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
               {isDeleted
                 ? conflict.permanent
-                  ? '另一台设备已彻底删除此页面。由于您当前正在编辑或停留于输入框中，已暂缓自动关闭。'
-                  : '另一台设备已将此页面移至回收站。由于您当前正在编辑或停留于输入框中，已暂缓自动切换。'
+                  ? t('notifications:conflict.descDeletedPermanent')
+                  : t('notifications:conflict.descDeletedTrash')
                 : conflict.hasLocalChanges
-                  ? '另一台设备保存了新内容，同时您在本设备也有未同步的本地修改。为防止内容丢失，请选择要保留的版本：'
-                  : '另一台设备刚刚更新了此页面。由于当前光标仍在编辑区域，已保守暂停自动刷新，是否立即加载最新内容？'}
+                  ? t('notifications:conflict.descConflict')
+                  : t('notifications:conflict.descUpdated')}
             </p>
           </div>
         </div>
@@ -116,16 +119,16 @@ export function RemoteConflictModal({
               }}
             >
               <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
-                <span style={{ color: 'var(--brand)' }}>✦ 云端最新版本</span>
+                <span style={{ color: 'var(--brand)' }}>{t('notifications:conflict.cloudLatest')}</span>
                 <span className="font-mono-num" style={{ color: 'var(--text-muted)' }}>
-                  更新于 {formatRelativeTime(serverPage.updatedAt)}
+                  {t('notifications:conflict.updatedAt', { time: formatRelativeTime(serverPage.updatedAt) })}
                 </span>
               </div>
               <div className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                {serverPage.title || '无标题页面'}
+                {serverPage.title || t('workspace:page.untitled')}
               </div>
               <div className="text-[11px] line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
-                {serverPage.preview || '（空白正文）'}
+                {serverPage.preview || t('notifications:conflict.emptyBody')}
               </div>
             </div>
 
@@ -138,16 +141,16 @@ export function RemoteConflictModal({
                 }}
               >
                 <div className="flex items-center justify-between gap-2 text-[11px] font-bold">
-                  <span style={{ color: 'var(--text-secondary)' }}>当前设备本地草稿</span>
+                  <span style={{ color: 'var(--text-secondary)' }}>{t('notifications:conflict.localDraft')}</span>
                   <span className="font-mono-num" style={{ color: 'var(--text-muted)' }}>
-                    未同步修改
+                    {t('notifications:conflict.unsavedChanges')}
                   </span>
                 </div>
                 <div className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
-                  {localPage.title || '无标题页面'}
+                  {localPage.title || t('workspace:page.untitled')}
                 </div>
                 <div className="text-[11px] line-clamp-2" style={{ color: 'var(--text-secondary)' }}>
-                  {localPage.preview || '（空白正文）'}
+                  {localPage.preview || t('notifications:conflict.emptyBody')}
                 </div>
               </div>
             )}
@@ -169,7 +172,7 @@ export function RemoteConflictModal({
               }}
             >
               <Copy className="w-3.5 h-3.5" />
-              复制本地内容
+              {t('notifications:conflict.copyLocal')}
             </button>
           ) : (
             <div />
@@ -196,12 +199,12 @@ export function RemoteConflictModal({
               }
             >
               {busy === 'local'
-                ? '正在保存...'
+                ? t('notifications:conflict.saving')
                 : isDeleted
-                  ? '暂留此页'
+                  ? t('notifications:conflict.stayOnPage')
                   : conflict.hasLocalChanges
-                    ? '保留本地并覆盖云端'
-                    : '暂不更新'}
+                    ? t('notifications:conflict.keepLocalOverwrite')
+                    : t('notifications:conflict.ignoreUpdate')}
             </button>
 
             <button
@@ -211,10 +214,10 @@ export function RemoteConflictModal({
               className="btn-crystal px-4 py-2.5 rounded-2xl text-xs font-bold cursor-pointer disabled:opacity-50"
             >
               {busy === 'remote'
-                ? '正在加载...'
+                ? t('notifications:conflict.loading')
                 : isDeleted
-                  ? '关闭此页面'
-                  : '加载最新版本'}
+                  ? t('notifications:conflict.closePage')
+                  : t('notifications:conflict.loadLatest')}
             </button>
           </div>
         </div>

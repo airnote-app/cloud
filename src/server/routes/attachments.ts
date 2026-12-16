@@ -90,19 +90,19 @@ export function createAttachmentRoutes(deps: AppDeps): Hono<AppEnv> {
     const userId = c.get('user').id;
     const attachmentId = c.req.param('id');
     if (!attachmentId) {
-      return jsonError(c, 404, 'NOT_FOUND', '附件不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Attachment not found', { reason: 'attachment' });
     }
     const row = deps.db
       .prepare('SELECT * FROM attachments WHERE id = ? AND user_id = ?')
       .get(attachmentId, userId) as unknown as AttachmentRow | undefined;
 
     if (!row) {
-      return jsonError(c, 404, 'NOT_FOUND', '附件不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Attachment not found', { reason: 'attachment' });
     }
 
     const fileBytes = await deps.storage.get(userId, row.storage_path);
     if (!fileBytes) {
-      return jsonError(c, 404, 'FILE_MISSING', '附件文件不存在');
+      return jsonError(c, 404, 'FILE_MISSING', 'Attachment file is missing from storage');
     }
 
     const forceDownload = c.req.query('download') === '1';
@@ -134,7 +134,7 @@ export function createAttachmentRoutes(deps: AppDeps): Hono<AppEnv> {
       .get(attachmentId, userId) as unknown as AttachmentRow | undefined;
 
     if (!row) {
-      return jsonError(c, 404, 'NOT_FOUND', '附件不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Attachment not found', { reason: 'attachment' });
     }
 
     deps.db
@@ -157,7 +157,7 @@ export function attachPageAttachmentRoutes(router: Hono<AppEnv>, deps: AppDeps):
     const pageId = c.req.param('pageId');
     const scoped = createScopedDb(deps.db, userId);
     if (!scoped.getPage(pageId)) {
-      return jsonError(c, 404, 'NOT_FOUND', '页面不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Page not found', { reason: 'page' });
     }
 
     const rows = deps.db
@@ -175,25 +175,25 @@ export function attachPageAttachmentRoutes(router: Hono<AppEnv>, deps: AppDeps):
     const pageId = c.req.param('pageId');
     const scoped = createScopedDb(deps.db, userId);
     if (!scoped.getPage(pageId)) {
-      return jsonError(c, 404, 'NOT_FOUND', '目标页面不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Target page not found', { reason: 'page' });
     }
 
     const formData = await c.req.formData().catch(() => null);
     if (!formData) {
-      return jsonError(c, 400, 'INVALID_MULTIPART', '请使用 multipart/form-data 上传文件');
+      return jsonError(c, 400, 'INVALID_MULTIPART', 'Expected multipart/form-data upload');
     }
 
     const fileEntry = formData.get('file');
     if (!(fileEntry instanceof File)) {
-      return jsonError(c, 400, 'FILE_REQUIRED', '未找到上传的文件字段 file');
+      return jsonError(c, 400, 'FILE_REQUIRED', 'Missing uploaded file field');
     }
 
     if (fileEntry.size === 0) {
-      return jsonError(c, 400, 'FILE_EMPTY', '不能上传空文件');
+      return jsonError(c, 400, 'FILE_EMPTY', 'Cannot upload an empty file');
     }
 
     if (fileEntry.size > MAX_ATTACHMENT_BYTES) {
-      return jsonError(c, 413, 'FILE_TOO_LARGE', '单个附件大小不能超过 20 MB');
+      return jsonError(c, 413, 'FILE_TOO_LARGE', 'Attachment size exceeds 20 MB limit');
     }
 
     const id = generateId();

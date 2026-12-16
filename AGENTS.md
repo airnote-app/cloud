@@ -44,7 +44,10 @@ npm run backup       # SQLite WAL 在线热备份
   - **严禁将 `data/`、`.env`、真实 `MASTER_KEY` 提交进 Git**。
 
 ### UI / UX 硬性约定
-1. **固定交互文案**：始终使用 **`添加笔记本`** / **`添加分区`** / **`添加页面`** / **`添加子页面`**；空标题 placeholder 为 `无标题页面` / `页面标题`，空正文 placeholder 为 `随时记下此刻的想法...`（必须由 TipTap `Placeholder` 扩展渲染，严禁写入真实正文 JSON）。
+1. **固定交互文案与多语言约定**：
+   - 简体中文（`zh-CN`）保持 **`添加笔记本`** / **`添加分区`** / **`添加页面`** / **`添加子页面`**，空标题 placeholder 为 `无标题页面` / `页面标题`，空正文 placeholder 为 `随时记下此刻的想法...`；
+   - 英文（`en`）对应使用 **`Add notebook`** / **`Add section`** / **`Add page`** / **`Add subpage`**、`Untitled page` / `Page title`、`Jot down your thoughts...`（正文 placeholder 必须由 TipTap `Placeholder` 扩展动态渲染，严禁写入真实正文 JSON）。
+   - 所有界面文案与服务端错误展示统一由前端 `i18next`（`src/client/locales/{zh-CN,en}/*.json`）驱动，组件中严禁硬编码面向用户的文案；服务端通过 `code` + `details.reason` / `details.issues` 返回结构化错误，由客户端 `getErrorMessage()` 按当前语言映射。
 2. **光效与 CSS 避坑**：
    - 琉璃材质类不得无条件写 `position: relative` 覆盖 `absolute` / `fixed`。
    - 主按钮扫光仅允许入场一次 + Hover 一次，**严禁无限循环扫光**；柔和模式关闭粒子与入场扫光。
@@ -55,16 +58,18 @@ npm run backup       # SQLite WAL 在线热备份
 
 ```text
 src/
-├── shared/     # types.ts, validators.ts（前后端共享契约与 Zod Schema）
+├── shared/     # locales.ts, types.ts, validators.ts（前后端共享语言注册表、契约与 Zod Schema）
 ├── server/     # Hono 后端
 │   ├── app.ts / index.ts / config.ts / context.ts
-│   ├── db/         # client.ts（幂等建表与索引）, scoped.ts（user_id 隔离封装）
+│   ├── db/         # client.ts / schema.ts（版本化迁移）, scoped.ts（user_id 隔离封装）, welcome-seed.ts（双语欢迎页）
 │   ├── middleware/ # auth.ts（鉴权/CSRF/安全头）, admin.ts
 │   ├── security/   # password, crypto, totp, content-codec, rate-limit, search-service, audit
 │   ├── routes/     # auth, admin, notebooks, sections, pages, search, attachments
 │   └── scripts/    # init-admin.ts, backup.ts
 └── client/     # React 19 前端
     ├── api/client.ts          # 统一 API 请求层（组件内勿散落裸 fetch）
+    ├── i18n/                  # i18next 初始化、日期/相对时间格式化、结构化错误翻译
+    ├── locales/               # zh-CN / en 多语言 JSON 字典与 _context.json
     ├── stores/useWorkspace.ts # 工作区状态管理
     ├── styles/crystal.css     # 双主题与琉璃样式
     └── components/            # auth / desktop / mobile / editor / modals / search / security / admin

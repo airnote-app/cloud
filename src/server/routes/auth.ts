@@ -5,6 +5,8 @@ import {
   setupAdminSchema,
   totpConfirmSchema,
   totpDisableSchema,
+  updateMeSchema,
+  validationErrorDetails,
   verify2faSchema,
 } from '../../shared/validators.js';
 import { type AppDeps, type AppEnv, type UserRow, jsonError, mapUserRow } from '../context.js';
@@ -88,8 +90,8 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         429,
         'RATE_LIMITED',
-        `请求过于频繁，请 ${Math.ceil(limit.retryAfterSeconds / 60)} 分钟后再试`,
-        { retryAfterSeconds: limit.retryAfterSeconds },
+        'Too many setup requests; please try again later',
+        { reason: 'setup', retryAfterSeconds: limit.retryAfterSeconds },
       );
     }
 
@@ -97,7 +99,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
     const existingAny = deps.db.prepare('SELECT 1 FROM users LIMIT 1').get();
     if (existingAny) {
       deps.rateLimiter.recordFailure('setup', ip, 'initial_setup');
-      return jsonError(c, 403, 'ALREADY_INITIALIZED', '系统已完成初始化，请直接使用账号登录');
+      return jsonError(c, 403, 'ALREADY_INITIALIZED', 'Instance is already initialized');
     }
 
     const body = await c.req.json().catch(() => null);
@@ -107,11 +109,14 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '管理员信息格式不正确',
+        'Invalid administrator setup payload',
+        validationErrorDetails(parsed.error),
       );
     }
 
-    const { username, displayName, password } = parsed.data;
+    const { username, displayName, password, locale, welcomeLocale } = parsed.data;
+    const savedLocale = locale ?? null;
+    const seedLocale = welcomeLocale ?? locale ?? 'zh-CN';
     const passwordHash = await deps.passwordHasher.hash(password);
     const id = generateId();
     const now = Date.now();
@@ -131,13 +136,13 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         deps.db
           .prepare(
             `INSERT INTO users (
-               id, username, display_name, password_hash, role, status,
+               id, username, display_name, password_hash, role, status, locale,
                totp_enabled, must_change_password, created_at, last_login_at
-             ) VALUES (?, ?, ?, ?, 'admin', 'active', 0, 0, ?, ?)`,
+             ) VALUES (?, ?, ?, ?, 'admin', 'active', ?, 0, 0, ?, ?)`,
           )
-          .run(id, username, displayName, passwordHash, now, now);
+          .run(id, username, displayName, passwordHash, savedLocale, now, now);
 
-        seedWelcomeWorkspaceForUser(deps.db, id, 'admin', now);
+        seedWelcomeWorkspaceForUser(deps.db, id, 'admin', now, seedLocale);
 
         deps.db
           .prepare(
@@ -157,7 +162,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
 
     if (alreadyInitialized) {
       deps.rateLimiter.recordFailure('setup', ip, 'initial_setup');
-      return jsonError(c, 403, 'ALREADY_INITIALIZED', '系统已完成初始化，请直接使用账号登录');
+      return jsonError(c, 403, 'ALREADY_INITIALIZED', 'Instance is already initialized');
     }
 
     deps.rateLimiter.recordSuccess('setup', ip, 'initial_setup');
@@ -185,7 +190,8 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '请求参数不正确',
+        'Invalid login payload',
+        validationErrorDetails(parsed.error),
       );
     }
 
@@ -203,8 +209,8 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         429,
         'RATE_LIMITED',
-        `登录失败次数过多，请 ${Math.ceil(limit.retryAfterSeconds / 60)} 分钟后再试`,
-        { retryAfterSeconds: limit.retryAfterSeconds },
+        'Too many failed login attempts; please try again later',
+        { reason: 'login', retryAfterSeconds: limit.retryAfterSeconds },
       );
     }
 
@@ -219,7 +225,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         targetInfo: `username=${username} reason=not_found`,
         ipAddress: ip,
       });
-      return jsonError(c, 401, 'INVALID_CREDENTIALS', '账号或密码错误');
+      return jsonError(c, 401, 'INVALID_CREDENTIALS', 'Invalid username or password');
     }
 
     if (userRow.status !== 'active') {
@@ -229,7 +235,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         targetInfo: `username=${userRow.username}`,
         ipAddress: ip,
       });
-      return jsonError(c, 403, 'ACCOUNT_DISABLED', '该账号已被管理员停用，请联系管理员');
+      return jsonError(c, 403, 'ACCOUNT_DISABLED', 'Account has been disabled by an administrator');
     }
 
     const passwordValid = await deps.passwordHasher.verify(userRow.password_hash, password);
@@ -241,7 +247,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         targetInfo: `username=${userRow.username} reason=wrong_password`,
         ipAddress: ip,
       });
-      return jsonError(c, 401, 'INVALID_CREDENTIALS', '账号或密码错误');
+      return jsonError(c, 401, 'INVALID_CREDENTIALS', 'Invalid username or password');
     }
 
     deps.rateLimiter.recordSuccess('login', ip, username);
@@ -318,7 +324,8 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '请求参数不正确',
+        'Invalid 2FA verification payload',
+        validationErrorDetails(parsed.error),
       );
     }
 
@@ -334,7 +341,9 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       .get(hashToken(challengeToken)) as AuthChallengeRow | undefined;
 
     if (!challenge || challenge.consumed_at !== null || challenge.expires_at <= now) {
-      return jsonError(c, 401, 'CHALLENGE_EXPIRED', '2FA 验证会话已过期，请返回重新输入密码');
+      return jsonError(c, 401, 'CHALLENGE_EXPIRED', '2FA verification challenge has expired', {
+        reason: 'expired',
+      });
     }
 
     const userRow = deps.db
@@ -342,11 +351,11 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       .get(challenge.user_id) as UserRow | undefined;
 
     if (!userRow || userRow.status !== 'active') {
-      return jsonError(c, 403, 'ACCOUNT_DISABLED', '账号不可用或已被停用');
+      return jsonError(c, 403, 'ACCOUNT_DISABLED', 'Account is unavailable or disabled');
     }
 
     if (userRow.totp_enabled !== 1 || !userRow.totp_secret_enc) {
-      return jsonError(c, 400, 'TOTP_NOT_ENABLED', '该账号未启用双因素认证');
+      return jsonError(c, 400, 'TOTP_NOT_ENABLED', 'Two-factor authentication is not enabled');
     }
 
     const limit = deps.rateLimiter.check('2fa', ip, userRow.username);
@@ -361,8 +370,8 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         429,
         'RATE_LIMITED',
-        `2FA 验证失败次数过多，请 ${Math.ceil(limit.retryAfterSeconds / 60)} 分钟后再试`,
-        { retryAfterSeconds: limit.retryAfterSeconds },
+        'Too many failed 2FA attempts; please try again later',
+        { reason: '2fa', retryAfterSeconds: limit.retryAfterSeconds },
       );
     }
 
@@ -394,7 +403,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
           targetInfo: `username=${userRow.username}`,
           ipAddress: ip,
         });
-        return jsonError(c, 401, 'TOTP_REPLAYED', '该验证码已使用过，请等待下一组 6 位动态码');
+        return jsonError(c, 401, 'TOTP_REPLAYED', 'Verification code has already been used');
       }
 
       if (check.valid && check.step !== undefined) {
@@ -417,7 +426,8 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         401,
         'INVALID_2FA_CODE',
-        isRecoveryCode ? '备用恢复码无效或已被使用' : '6 位动态验证码错误，请重试',
+        isRecoveryCode ? 'Invalid or already used recovery code' : 'Invalid 6-digit verification code',
+        { reason: isRecoveryCode ? 'recovery_code' : 'totp' },
       );
     }
 
@@ -426,7 +436,9 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       .prepare('UPDATE auth_challenges SET consumed_at = ? WHERE id = ? AND consumed_at IS NULL')
       .run(now, challenge.id);
     if (consumeRes.changes !== 1) {
-      return jsonError(c, 401, 'CHALLENGE_EXPIRED', '验证令牌已失效，请重新登录');
+      return jsonError(c, 401, 'CHALLENGE_EXPIRED', 'Verification token has already been used', {
+        reason: 'consumed',
+      });
     }
 
     deps.rateLimiter.recordSuccess('2fa', ip, userRow.username);
@@ -482,6 +494,29 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
     return c.json({ user: c.get('user') });
   });
 
+  // PATCH /api/auth/me
+  router.patch('/me', requireAuth, async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const parsed = updateMeSchema.safeParse(body);
+    if (!parsed.success) {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid language preference', {
+        reason: 'invalid_locale',
+      });
+    }
+
+    const user = c.get('user');
+    deps.db.prepare('UPDATE users SET locale = ? WHERE id = ?').run(parsed.data.locale, user.id);
+
+    const updated = deps.db
+      .prepare('SELECT * FROM users WHERE id = ?')
+      .get(user.id) as unknown as UserRow | undefined;
+    if (!updated) {
+      return jsonError(c, 404, 'USER_NOT_FOUND', 'User not found');
+    }
+
+    return c.json({ user: mapUserRow(updated) });
+  });
+
   // POST /api/auth/change-password
   router.post('/change-password', requireAuth, async (c) => {
     const body = await c.req.json().catch(() => null);
@@ -491,13 +526,14 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '请求参数不正确',
+        'Invalid password change payload',
+        validationErrorDetails(parsed.error),
       );
     }
 
     const { currentPassword, newPassword } = parsed.data;
     if (currentPassword === newPassword) {
-      return jsonError(c, 400, 'PASSWORD_UNCHANGED', '新密码不能与当前密码相同');
+      return jsonError(c, 400, 'PASSWORD_UNCHANGED', 'New password must differ from current password');
     }
 
     const user = c.get('user');
@@ -508,12 +544,12 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       .prepare('SELECT * FROM users WHERE id = ?')
       .get(user.id) as UserRow | undefined;
     if (!userRow) {
-      return jsonError(c, 404, 'USER_NOT_FOUND', '用户不存在');
+      return jsonError(c, 404, 'USER_NOT_FOUND', 'User not found');
     }
 
     const ok = await deps.passwordHasher.verify(userRow.password_hash, currentPassword);
     if (!ok) {
-      return jsonError(c, 401, 'INVALID_PASSWORD', '当前密码不正确');
+      return jsonError(c, 401, 'INVALID_PASSWORD', 'Current password is incorrect');
     }
 
     const newHash = await deps.passwordHasher.hash(newPassword);
@@ -549,7 +585,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
   router.post('/2fa/setup', requireAuth, async (c) => {
     const user = c.get('user');
     if (user.totpEnabled) {
-      return jsonError(c, 409, 'TOTP_ALREADY_ENABLED', '双因素认证已开启，无需重复绑定');
+      return jsonError(c, 409, 'TOTP_ALREADY_ENABLED', 'Two-factor authentication is already enabled');
     }
 
     const setup = await generateTotpSetup(user.username);
@@ -595,7 +631,8 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '请输入 6 位数字验证码',
+        'Invalid 2FA confirmation payload',
+        validationErrorDetails(parsed.error),
       );
     }
 
@@ -604,7 +641,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
     const now = Date.now();
 
     if (user.totpEnabled) {
-      return jsonError(c, 409, 'TOTP_ALREADY_ENABLED', '双因素认证已处于开启状态');
+      return jsonError(c, 409, 'TOTP_ALREADY_ENABLED', 'Two-factor authentication is already enabled');
     }
 
     const challenge = deps.db
@@ -620,13 +657,13 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       challenge.expires_at <= now ||
       !challenge.payload_enc
     ) {
-      return jsonError(c, 400, 'SETUP_EXPIRED', '2FA 绑定会话已过期，请重新生成密钥');
+      return jsonError(c, 400, 'SETUP_EXPIRED', '2FA setup session has expired');
     }
 
     const secretBase32 = decryptSecret(challenge.payload_enc, deps.config.masterKey);
     const check = verifyTotpCode(user.username, secretBase32, parsed.data.code, null);
     if (!check.valid || check.step === undefined) {
-      return jsonError(c, 400, 'INVALID_TOTP_CODE', '6 位动态验证码不正确，请核对手机时间后重试');
+      return jsonError(c, 400, 'INVALID_TOTP_CODE', 'Invalid 6-digit verification code');
     }
 
     const { rawCodes, hashedCodes } = await generateRecoveryCodes(deps.passwordHasher, 8);
@@ -675,7 +712,8 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '请提供当前密码或 6 位动态验证码',
+        'Invalid 2FA disable payload',
+        validationErrorDetails(parsed.error),
       );
     }
 
@@ -687,7 +725,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
       .get(user.id) as UserRow | undefined;
 
     if (!userRow || userRow.totp_enabled !== 1) {
-      return jsonError(c, 400, 'TOTP_NOT_ENABLED', '当前账号未开启双因素认证');
+      return jsonError(c, 400, 'TOTP_NOT_ENABLED', 'Two-factor authentication is not enabled');
     }
 
     let verified = false;
@@ -705,7 +743,7 @@ export function createAuthRoutes(deps: AppDeps): Hono<AppEnv> {
     }
 
     if (!verified) {
-      return jsonError(c, 401, 'VERIFICATION_FAILED', '身份验证未通过，无法关闭 2FA');
+      return jsonError(c, 401, 'VERIFICATION_FAILED', 'Verification failed; cannot disable 2FA');
     }
 
     deps.db.transaction(() => {

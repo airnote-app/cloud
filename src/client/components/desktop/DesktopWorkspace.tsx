@@ -1,4 +1,5 @@
 import { type DragEvent, type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import {
   GEM_COLORS,
   type AuthUser,
@@ -15,8 +16,9 @@ import {
   SectionDialog,
 } from '@client/components/modals/NoteModals';
 import { NotificationBell } from '@client/components/notifications/NotificationBell';
-import { pushAppNotification } from '@client/stores/notifications';
-import { type WorkspaceController, formatRelativeTime } from '@client/stores/useWorkspace';
+import { formatRelativeTime } from '@client/i18n/format';
+import { getActiveNotificationUserId, pushAppNotification } from '@client/stores/notifications';
+import type { WorkspaceController } from '@client/stores/useWorkspace';
 import { burstSparkles } from '@client/utils/effects';
 import {
   buildPageMarkdownDocument,
@@ -39,6 +41,7 @@ interface DesktopWorkspaceProps {
   user: AuthUser;
   workspace: WorkspaceController;
   softGlow: boolean;
+  interactionLocked?: boolean;
   onOpenSearch: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
@@ -49,11 +52,20 @@ export function DesktopWorkspace({
   user,
   workspace,
   softGlow,
+  interactionLocked = false,
   onOpenSearch,
   onOpenSettings,
   onLogout,
   onToast,
 }: DesktopWorkspaceProps) {
+  const { t } = useTranslation(['workspace', 'common']);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [focusMode, setFocusMode] = useState(false);
   const [notebookColCollapsed, setNotebookColCollapsed] = useState<boolean>(
     () => localStorage.getItem('airnote-nb-collapsed') === '1',
@@ -288,59 +300,74 @@ export function DesktopWorkspace({
     const md = tiptapJsonToMarkdown(activePage.contentJson, activePage.contentText);
     const textToCopy = md || activePage.contentText || '';
     if (!textToCopy.trim()) {
-      onToast('当前编辑器内容为空');
+      onToast(t('workspace:toast.editorEmpty'));
       return;
     }
     const ok = await copyTextToClipboard(textToCopy);
     if (ok) {
       burstSparkles(evt, softGlow);
-      onToast('✦ 已一键复制编辑器内容');
+      onToast(t('workspace:toast.copiedEditorContent'));
     } else {
-      onToast('复制失败，请检查剪贴板权限');
+      onToast(t('workspace:toast.copyPermissionError'));
     }
   };
 
   const handleExportPageMarkdown = async (pageId: string, evt?: MouseEvent) => {
+    const expectedUserId = user.id;
     try {
       let detail = activePage && activePage.id === pageId ? activePage : null;
       if (!detail) {
         const res = await notesApi.getPage(pageId);
         detail = res.page;
       }
-      const mdDoc = buildPageMarkdownDocument(detail);
-      const filename = sanitizeMarkdownFilename(detail.title);
+      if (!mountedRef.current || getActiveNotificationUserId() !== expectedUserId) {
+        return;
+      }
+      const untitled = t('workspace:page.untitled');
+      const mdDoc = buildPageMarkdownDocument(detail, untitled);
+      const filename = sanitizeMarkdownFilename(detail.title, untitled);
       downloadTextFile(filename, mdDoc);
       if (evt) burstSparkles(evt, softGlow);
-      onToast(`✦ 已导出「${filename}」`);
+      onToast(t('workspace:toast.markdownExported', { filename }));
       pushAppNotification({
-        title: '已导出 Markdown',
+        titleKey: 'notifications:items.markdownExportedTitle',
         body: filename,
         category: 'backup',
         severity: 'success',
+        persist: false,
+        expectedUserId,
       });
     } catch {
-      onToast('导出 Markdown 失败');
+      if (!mountedRef.current || getActiveNotificationUserId() !== expectedUserId) {
+        return;
+      }
+      onToast(t('workspace:toast.markdownExportFailed'));
       pushAppNotification({
-        title: '导出 Markdown 失败',
-        body: '生成或下载页面 Markdown 文件时出错，请重试',
+        titleKey: 'notifications:items.markdownExportFailedTitle',
+        bodyKey: 'notifications:items.markdownExportFailedBody',
         category: 'backup',
         severity: 'critical',
         dedupeKey: `backup:md:${pageId}`,
+        persist: false,
+        expectedUserId,
       });
     }
   };
 
   const syncBadge =
     syncStatus === 'saving'
-      ? { dot: 'text-indigo-400', label: '正在保存...' }
+      ? { dot: 'text-indigo-400', label: t('workspace:sync.saving') }
       : syncStatus === 'dirty'
-        ? { dot: 'text-amber-400', label: '待同步' }
+        ? { dot: 'text-amber-400', label: t('workspace:sync.dirty') }
         : syncStatus === 'error'
-          ? { dot: 'text-rose-500', label: '同步失败' }
-          : { dot: 'text-emerald-400', label: '已同步' };
+          ? { dot: 'text-rose-500', label: t('workspace:sync.error') }
+          : { dot: 'text-emerald-400', label: t('workspace:sync.synced') };
 
   return (
-    <main className="hidden md:flex relative z-10 flex-1 h-[100dvh] overflow-hidden p-3 gap-3">
+    <main
+      className={`hidden md:flex relative z-10 flex-1 h-[100dvh] overflow-hidden p-3 gap-3${interactionLocked ? ' pointer-events-none select-none opacity-85' : ''}`}
+      aria-busy={interactionLocked || undefined}
+    >
       {/* ==================== Left Column: Notebooks & Sections ==================== */}
       {!focusMode && !notebookColCollapsed && (
         <aside className="crystal-panel specular-track w-[256px] shrink-0 rounded-3xl flex flex-col h-full">
@@ -360,7 +387,7 @@ export function DesktopWorkspace({
                   border: '1px solid var(--border-soft)',
                   color: 'var(--text-secondary)',
                 }}
-                title="全局搜索 (⌘K)"
+                title={t('workspace:sidebar.globalSearchTitle')}
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <circle cx="11" cy="11" r="8" />
@@ -377,8 +404,8 @@ export function DesktopWorkspace({
                   border: '1px solid var(--border-soft)',
                   color: 'var(--text-secondary)',
                 }}
-                title="收起记事本列"
-                aria-label="收起记事本列"
+                title={t('workspace:sidebar.collapseNotebooks')}
+                aria-label={t('workspace:sidebar.collapseNotebooks')}
               >
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                   <path d="m11 17-5-5 5-5" />
@@ -415,7 +442,10 @@ export function DesktopWorkspace({
                   <div className="text-left min-w-0">
                     <div className="text-[13px] font-bold truncate">{activeNotebook.name}</div>
                     <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                      {activeNotebook.sectionCount} 分区 · {activeNotebook.pageCount} 页
+                      {t('workspace:notebook.stats', {
+                        sections: activeNotebook.sectionCount,
+                        pages: activeNotebook.pageCount,
+                      })}
                     </div>
                   </div>
                 </div>
@@ -443,7 +473,7 @@ export function DesktopWorkspace({
                 }
                 className="btn-crystal w-full py-2.5 rounded-2xl text-xs font-bold cursor-pointer"
               >
-                + 添加笔记本
+                {t('workspace:notebook.addButton')}
               </button>
             )}
 
@@ -456,7 +486,7 @@ export function DesktopWorkspace({
                   className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  切换笔记本
+                  {t('workspace:notebook.switchHeader')}
                 </div>
                 <div className="space-y-1 my-1 max-h-52 overflow-y-auto">
                   {notebooks.map((nb) => {
@@ -489,7 +519,7 @@ export function DesktopWorkspace({
                         </span>
                         <button
                           type="button"
-                          title="编辑笔记本"
+                          title={t('workspace:notebook.edit')}
                           onClick={() => {
                             setNbPopoverOpen(false);
                             setNbDialog({ mode: 'edit', item: nb });
@@ -513,7 +543,7 @@ export function DesktopWorkspace({
                     className="w-full py-2 rounded-xl text-xs font-semibold cursor-pointer"
                     style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                   >
-                    + 添加笔记本
+                    {t('workspace:notebook.addButton')}
                   </button>
                 </div>
               </div>
@@ -532,7 +562,7 @@ export function DesktopWorkspace({
                 border: '1px solid var(--border-soft)',
               }}
             >
-              <span>★ 星标</span>
+              <span>{t('workspace:sidebar.pinnedShort')}</span>
               <span className="font-mono-num">{pinnedPages.length}</span>
             </button>
             <button
@@ -545,7 +575,7 @@ export function DesktopWorkspace({
                 border: '1px solid var(--border-soft)',
               }}
             >
-              <span>🗑 回收站</span>
+              <span>{t('workspace:sidebar.trashShort')}</span>
               <span className="font-mono-num">{trashPages.length}</span>
             </button>
           </div>
@@ -556,7 +586,7 @@ export function DesktopWorkspace({
               className="text-[11px] font-semibold uppercase tracking-wider"
               style={{ color: 'var(--text-muted)' }}
             >
-              分区 ({sections.length})
+              {t('workspace:section.header', { count: sections.length })}
             </span>
             <button
               type="button"
@@ -565,7 +595,7 @@ export function DesktopWorkspace({
               className="text-[11px] font-semibold px-2 py-0.5 rounded-lg cursor-pointer disabled:opacity-40"
               style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
             >
-              + 添加分区
+              {t('workspace:section.addButton')}
             </button>
           </div>
 
@@ -573,7 +603,9 @@ export function DesktopWorkspace({
           <div className="flex-1 overflow-y-auto px-2.5 space-y-1 pb-3">
             {sections.length === 0 ? (
               <div className="text-center py-8 text-xs" style={{ color: 'var(--text-muted)' }}>
-                {activeNotebook ? '暂无分区，点击右上角添加' : '请先添加笔记本'}
+                {activeNotebook
+                  ? t('workspace:section.emptyWithNotebook')
+                  : t('workspace:section.emptyWithoutNotebook')}
               </div>
             ) : (
               sections.map((sec, idx) => {
@@ -640,7 +672,7 @@ export function DesktopWorkspace({
                         {idx > 0 && (
                           <button
                             type="button"
-                            title="上移"
+                            title={t('workspace:page.moveUp')}
                             onClick={() => void moveSectionOrder(idx, -1)}
                             className="w-5 h-5 rounded text-[10px] cursor-pointer hover:bg-black/5"
                             style={{ color: 'var(--text-muted)' }}
@@ -651,7 +683,7 @@ export function DesktopWorkspace({
                         {idx < sections.length - 1 && (
                           <button
                             type="button"
-                            title="下移"
+                            title={t('workspace:page.moveDown')}
                             onClick={() => void moveSectionOrder(idx, 1)}
                             className="w-5 h-5 rounded text-[10px] cursor-pointer hover:bg-black/5"
                             style={{ color: 'var(--text-muted)' }}
@@ -661,7 +693,7 @@ export function DesktopWorkspace({
                         )}
                         <button
                           type="button"
-                          title="编辑分区"
+                          title={t('workspace:section.edit')}
                           onClick={() => setSecDialog({ mode: 'edit', item: sec })}
                           className="w-5 h-5 rounded text-[10px] cursor-pointer hover:bg-black/5"
                           style={{ color: 'var(--text-muted)' }}
@@ -708,11 +740,13 @@ export function DesktopWorkspace({
                       className="px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0"
                       style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                     >
-                      {user.role === 'admin' ? '管理员' : '成员'}
+                      {user.role === 'admin'
+                        ? t('workspace:sidebar.roleAdmin')
+                        : t('workspace:sidebar.roleMember')}
                     </span>
                   </div>
                   <div className="text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>
-                    点击打开账号与设置
+                    {t('workspace:sidebar.accountHint')}
                   </div>
                 </div>
               </div>
@@ -737,7 +771,7 @@ export function DesktopWorkspace({
                   className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold cursor-pointer text-left hover:bg-black/5"
                   style={{ color: 'var(--brand)' }}
                 >
-                  <span>⚙️</span> 设置
+                  <span>⚙️</span> {t('workspace:sidebar.settings')}
                 </button>
                 <div className="my-1" style={{ borderTop: '1px solid var(--border-soft)' }} />
                 <button
@@ -748,7 +782,7 @@ export function DesktopWorkspace({
                   }}
                   className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium cursor-pointer text-left text-rose-500"
                 >
-                  <span>↪</span> 退出登录
+                  <span>↪</span> {t('workspace:sidebar.logout')}
                 </button>
               </div>
             )}
@@ -773,8 +807,8 @@ export function DesktopWorkspace({
                         border: '1px solid var(--border-soft)',
                         color: 'var(--brand)',
                       }}
-                      title="展开记事本列"
-                      aria-label="展开记事本列"
+                      title={t('workspace:sidebar.expandNotebooks')}
+                      aria-label={t('workspace:sidebar.expandNotebooks')}
                     >
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                         <path d="m13 17 5-5-5-5" />
@@ -789,7 +823,7 @@ export function DesktopWorkspace({
                     />
                   )}
                   <h2 className="text-sm font-bold truncate">
-                    {activeSection?.name || '未选择分区'}
+                    {activeSection?.name || t('workspace:section.unselected')}
                   </h2>
                 </div>
                 <button
@@ -798,7 +832,7 @@ export function DesktopWorkspace({
                   onClick={handleAddPage}
                   className="btn-crystal px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer shrink-0"
                 >
-                  + 添加页面
+                  {t('workspace:page.addButton')}
                 </button>
               </div>
 
@@ -807,7 +841,7 @@ export function DesktopWorkspace({
                   type="text"
                   value={pageFilter}
                   onChange={(e) => setPageFilter(e.target.value)}
-                  placeholder="筛选当前分区页面..."
+                  placeholder={t('workspace:page.filterPlaceholder')}
                   className="w-full px-3 py-2 text-xs rounded-xl outline-none"
                   style={{
                     background: 'var(--glass-input)',
@@ -821,7 +855,9 @@ export function DesktopWorkspace({
                 {visiblePages.length === 0 ? (
                   <div className="text-center py-10 px-4 space-y-2">
                     <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                      {isFilteringPages ? '没有匹配的页面' : '当前分区还没有页面'}
+                      {isFilteringPages
+                        ? t('workspace:page.emptyFilter')
+                        : t('workspace:page.emptySection')}
                     </div>
                     {activeSection && !isFilteringPages && (
                       <button
@@ -830,7 +866,7 @@ export function DesktopWorkspace({
                         className="px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
                         style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                       >
-                        + 添加页面
+                        {t('workspace:page.addButton')}
                       </button>
                     )}
                   </div>
@@ -892,7 +928,7 @@ export function DesktopWorkspace({
                                 style={{ color: isActive ? 'var(--brand)' : 'var(--text-primary)' }}
                               >
                                 {p.parentPageId && <span className="opacity-45 mr-1">└</span>}
-                                {p.title || '无标题页面'}
+                                {p.title || t('workspace:page.untitled')}
                               </div>
                               {p.isPinned && (
                                 <span className="text-amber-400 text-xs shrink-0">★</span>
@@ -902,7 +938,7 @@ export function DesktopWorkspace({
                               className="text-[11px] mt-1 truncate"
                               style={{ color: 'var(--text-muted)' }}
                             >
-                              {p.preview || '空白页...'}
+                              {p.preview || t('workspace:page.emptyPreview')}
                             </div>
                           </button>
 
@@ -916,13 +952,13 @@ export function DesktopWorkspace({
                                 }}
                                 title={
                                   isExpanded
-                                    ? `收起 ${childCount} 个子页面`
-                                    : `展开 ${childCount} 个子页面`
+                                    ? t('workspace:page.collapseSubpages', { count: childCount })
+                                    : t('workspace:page.expandSubpages', { count: childCount })
                                 }
                                 aria-label={
                                   isExpanded
-                                    ? `收起 ${childCount} 个子页面`
-                                    : `展开 ${childCount} 个子页面`
+                                    ? t('workspace:page.collapseSubpages', { count: childCount })
+                                    : t('workspace:page.expandSubpages', { count: childCount })
                                 }
                                 aria-expanded={isExpanded}
                                 className="h-6 px-1.5 rounded-lg flex items-center gap-0.5 text-[11px] font-mono-num font-semibold shrink-0 cursor-pointer transition-colors"
@@ -956,7 +992,7 @@ export function DesktopWorkspace({
                                 e.stopPropagation();
                                 setOpenPageMenuId(menuOpen ? null : p.id);
                               }}
-                              aria-label="页面操作"
+                              aria-label={t('workspace:page.actionsAria')}
                               className="opacity-0 group-hover:opacity-100 focus:opacity-100 w-6 h-6 rounded-lg flex items-center justify-center shrink-0 cursor-pointer hover:bg-black/5"
                               style={{ color: 'var(--text-muted)' }}
                             >
@@ -978,7 +1014,7 @@ export function DesktopWorkspace({
                               }}
                               className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
                             >
-                              ↳ 添加子页面
+                              {t('workspace:page.addSubpageMenu')}
                             </button>
                             <button
                               type="button"
@@ -989,7 +1025,7 @@ export function DesktopWorkspace({
                               }}
                               className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
                             >
-                              {p.isPinned ? '☆ 取消星标置顶' : '★ 星标置顶'}
+                              {p.isPinned ? t('workspace:page.unpinMenu') : t('workspace:page.pinMenu')}
                             </button>
                             <button
                               type="button"
@@ -999,7 +1035,7 @@ export function DesktopWorkspace({
                               }}
                               className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
                             >
-                              ↓ 导出 Markdown
+                              {t('workspace:page.exportMdMenu')}
                             </button>
                             <button
                               type="button"
@@ -1009,7 +1045,7 @@ export function DesktopWorkspace({
                               }}
                               className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
                             >
-                              ⇄ 移动到其他分区
+                              {t('workspace:page.moveMenu')}
                             </button>
                             {canMoveUp && (
                               <button
@@ -1020,7 +1056,7 @@ export function DesktopWorkspace({
                                 }}
                                 className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
                               >
-                                ↑ 上移一位
+                                {t('workspace:page.moveUpOne')}
                               </button>
                             )}
                             {canMoveDown && (
@@ -1032,7 +1068,7 @@ export function DesktopWorkspace({
                                 }}
                                 className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
                               >
-                                ↓ 下移一位
+                                {t('workspace:page.moveDownOne')}
                               </button>
                             )}
                             <div className="my-0.5" style={{ borderTop: '1px solid var(--border-soft)' }} />
@@ -1044,7 +1080,7 @@ export function DesktopWorkspace({
                               }}
                               className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium text-rose-500 cursor-pointer hover:bg-rose-500/10"
                             >
-                              🗑 移至回收站
+                              {t('workspace:page.moveToTrashMenu')}
                             </button>
                           </div>
                         )}
@@ -1068,8 +1104,8 @@ export function DesktopWorkspace({
                         border: '1px solid var(--border-soft)',
                         color: 'var(--brand)',
                       }}
-                      title="展开记事本列"
-                      aria-label="展开记事本列"
+                      title={t('workspace:sidebar.expandNotebooks')}
+                      aria-label={t('workspace:sidebar.expandNotebooks')}
                     >
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                         <path d="m13 17 5-5-5-5" />
@@ -1078,7 +1114,8 @@ export function DesktopWorkspace({
                     </button>
                   )}
                   <h2 className="text-sm font-bold flex items-center gap-1.5">
-                    <span className="text-amber-400">★</span> 星标置顶 ({pinnedPages.length})
+                    <span className="text-amber-400">★</span>{' '}
+                    {t('workspace:sidebar.pinnedTitleCount', { count: pinnedPages.length })}
                   </h2>
                 </div>
                 <button
@@ -1087,13 +1124,13 @@ export function DesktopWorkspace({
                   className="text-xs font-semibold cursor-pointer"
                   style={{ color: 'var(--brand)' }}
                 >
-                  返回分区
+                  {t('workspace:section.backToSection')}
                 </button>
               </div>
               <div className="flex-1 overflow-y-auto px-2.5 space-y-1.5 pb-6">
                 {pinnedPages.length === 0 ? (
                   <div className="text-center py-10 text-xs" style={{ color: 'var(--text-muted)' }}>
-                    暂无星标置顶页面
+                    {t('workspace:sidebar.pinnedEmpty')}
                   </div>
                 ) : (
                   pinnedPages.map((p) => (
@@ -1111,7 +1148,9 @@ export function DesktopWorkspace({
                         border: '1px solid var(--border-soft)',
                       }}
                     >
-                      <div className="text-[13px] font-bold truncate">{p.title || '无标题页面'}</div>
+                      <div className="text-[13px] font-bold truncate">
+                        {p.title || t('workspace:page.untitled')}
+                      </div>
                       <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
                         {p.notebookIcon} {p.notebookName} › {p.sectionName}
                       </div>
@@ -1134,8 +1173,8 @@ export function DesktopWorkspace({
                         border: '1px solid var(--border-soft)',
                         color: 'var(--brand)',
                       }}
-                      title="展开记事本列"
-                      aria-label="展开记事本列"
+                      title={t('workspace:sidebar.expandNotebooks')}
+                      aria-label={t('workspace:sidebar.expandNotebooks')}
                     >
                       <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
                         <path d="m13 17 5-5-5-5" />
@@ -1143,7 +1182,9 @@ export function DesktopWorkspace({
                       </svg>
                     </button>
                   )}
-                  <h2 className="text-sm font-bold">🗑 回收站 ({trashPages.length})</h2>
+                  <h2 className="text-sm font-bold">
+                    {t('workspace:sidebar.trashTitle', { count: trashPages.length })}
+                  </h2>
                 </div>
                 <div className="flex items-center gap-2">
                   {trashPages.length > 0 && (
@@ -1152,7 +1193,7 @@ export function DesktopWorkspace({
                       onClick={() => void workspace.emptyTrash()}
                       className="text-[11px] font-semibold text-rose-500 cursor-pointer"
                     >
-                      清空
+                      {t('workspace:sidebar.emptyTrash')}
                     </button>
                   )}
                   <button
@@ -1161,14 +1202,14 @@ export function DesktopWorkspace({
                     className="text-xs font-semibold cursor-pointer"
                     style={{ color: 'var(--brand)' }}
                   >
-                    返回
+                    {t('common:actions.back')}
                   </button>
                 </div>
               </div>
               <div className="flex-1 overflow-y-auto px-2.5 space-y-2 pb-6">
                 {trashPages.length === 0 ? (
                   <div className="text-center py-10 text-xs" style={{ color: 'var(--text-muted)' }}>
-                    回收站为空
+                    {t('workspace:sidebar.trashEmpty')}
                   </div>
                 ) : (
                   trashPages.map((p) => (
@@ -1181,7 +1222,9 @@ export function DesktopWorkspace({
                       }}
                     >
                       <div>
-                        <div className="text-xs font-bold truncate">{p.title || '无标题页面'}</div>
+                        <div className="text-xs font-bold truncate">
+                          {p.title || t('workspace:page.untitled')}
+                        </div>
                         <div className="text-[10px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
                           {p.notebookIcon} {p.notebookName} › {p.sectionName}
                         </div>
@@ -1193,7 +1236,7 @@ export function DesktopWorkspace({
                           className="flex-1 py-1.5 rounded-xl text-[11px] font-semibold cursor-pointer"
                           style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                         >
-                          恢复
+                          {t('workspace:sidebar.restore')}
                         </button>
                         <button
                           type="button"
@@ -1201,7 +1244,7 @@ export function DesktopWorkspace({
                           className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-rose-500 cursor-pointer"
                           style={{ background: 'rgba(244, 63, 94, 0.10)' }}
                         >
-                          彻底删除
+                          {t('workspace:sidebar.deletePermanently')}
                         </button>
                       </div>
                     </div>
@@ -1230,7 +1273,7 @@ export function DesktopWorkspace({
                 border: '1px solid var(--border-soft)',
                 color: focusMode ? 'var(--brand)' : 'var(--text-secondary)',
               }}
-              title={focusMode ? '退出专注模式' : '沉浸专注模式'}
+              title={focusMode ? t('workspace:sidebar.focusExit') : t('workspace:sidebar.focusEnter')}
             >
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                 <rect width="18" height="18" x="3" y="3" rx="2" />
@@ -1250,7 +1293,7 @@ export function DesktopWorkspace({
               </>
             )}
             <span className="font-semibold truncate" style={{ color: 'var(--text-primary)' }}>
-              {activePage ? activePage.title || '无标题页面' : '未选择页面'}
+              {activePage ? activePage.title || t('workspace:page.untitled') : t('workspace:page.unselected')}
             </span>
           </div>
 
@@ -1274,7 +1317,7 @@ export function DesktopWorkspace({
                   background: 'var(--glass-subtle)',
                   color: activePage.isPinned ? '#F59E0B' : 'var(--text-muted)',
                 }}
-                title="星标置顶"
+                title={t('workspace:page.pinAction')}
               >
                 <svg
                   width="15"
@@ -1296,13 +1339,13 @@ export function DesktopWorkspace({
                   border: '1px solid var(--border-soft)',
                   color: 'var(--text-secondary)',
                 }}
-                title="一键复制编辑器内容"
+                title={t('workspace:page.copyContentTitle')}
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
                   <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
                 </svg>
-                复制
+                {t('common:actions.copy')}
               </button>
               <button
                 type="button"
@@ -1313,14 +1356,14 @@ export function DesktopWorkspace({
                   border: '1px solid var(--border-soft)',
                   color: 'var(--text-secondary)',
                 }}
-                title="导出为 Markdown (.md)"
+                title={t('workspace:page.exportMdTitle')}
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                   <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                   <polyline points="7 10 12 15 17 10" />
                   <line x1="12" x2="12" y1="15" y2="3" />
                 </svg>
-                导出 MD
+                {t('workspace:page.exportMdButton')}
               </button>
               <button
                 type="button"
@@ -1332,7 +1375,7 @@ export function DesktopWorkspace({
                   color: 'var(--text-secondary)',
                 }}
               >
-                + 添加子页面
+                {t('workspace:page.addSubpageButton')}
               </button>
               <button
                 type="button"
@@ -1343,7 +1386,7 @@ export function DesktopWorkspace({
                   border: '1px solid var(--border-soft)',
                   color: 'var(--text-secondary)',
                 }}
-                title="移动到其他分区"
+                title={t('workspace:page.moveTitle')}
               >
                 ⇄
               </button>
@@ -1352,7 +1395,7 @@ export function DesktopWorkspace({
                 onClick={() => void workspace.softDeletePage(activePage.id)}
                 className="px-2.5 py-1.5 rounded-xl text-xs font-medium text-rose-500 cursor-pointer"
                 style={{ background: 'rgba(244, 63, 94, 0.08)' }}
-                title="移至回收站"
+                title={t('workspace:page.moveToTrash')}
               >
                 🗑
               </button>
@@ -1369,11 +1412,13 @@ export function DesktopWorkspace({
               <input
                 ref={titleInputRef}
                 type="text"
+                maxLength={200}
+                disabled={interactionLocked}
                 value={activePage.title}
                 onFocus={() => setEditorActive('desktop-title', true)}
                 onBlur={() => setEditorActive('desktop-title', false)}
                 onChange={(e) => workspace.updateActivePageDraft({ title: e.target.value })}
-                placeholder="无标题页面"
+                placeholder={t('workspace:page.untitled')}
                 className="w-full text-[28px] font-extrabold tracking-tight bg-transparent outline-none mb-3"
                 style={{ color: 'var(--text-primary)' }}
               />
@@ -1383,7 +1428,7 @@ export function DesktopWorkspace({
                 style={{ borderBottom: '1px solid var(--border-soft)', color: 'var(--text-muted)' }}
               >
                 <span className="font-mono-num">
-                  更新于 {formatRelativeTime(activePage.updatedAt)}
+                  {t('workspace:page.updatedAt', { time: formatRelativeTime(activePage.updatedAt) })}
                 </span>
                 <span>·</span>
                 {activeSection && (
@@ -1405,7 +1450,7 @@ export function DesktopWorkspace({
                   className="px-2.5 py-0.5 rounded-full text-[11px]"
                   style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
                 >
-                  🔒 仅本人可见
+                  {t('workspace:page.privateBadge')}
                 </span>
               </div>
 
@@ -1418,6 +1463,7 @@ export function DesktopWorkspace({
                 attachmentRevision={attachmentRevision}
                 variant="desktop"
                 softGlow={softGlow}
+                editable={!interactionLocked}
                 onChange={(payload) => workspace.updateActivePageDraft(payload)}
                 onFocusChange={(focused) => setEditorActive('desktop-editor', focused)}
                 onBlurSave={() => void workspace.flushPendingSave()}
@@ -1431,17 +1477,17 @@ export function DesktopWorkspace({
             <div className="space-y-1.5 max-w-sm">
               <h3 className="text-lg font-extrabold">
                 {!activeNotebook
-                  ? '欢迎使用 AirNote'
+                  ? t('workspace:empty.welcomeTitle')
                   : !activeSection
-                    ? `「${activeNotebook.name}」还没有分区`
-                    : `「${activeSection.name}」还没有页面`}
+                    ? t('workspace:empty.noSectionTitle', { name: activeNotebook.name })
+                    : t('workspace:empty.noPageTitle', { name: activeSection.name })}
               </h3>
               <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
                 {!activeNotebook
-                  ? '创建您的第一本笔记本，开始有序记录私密灵感、工作文档与日常备忘。'
+                  ? t('workspace:empty.welcomeDesc')
                   : !activeSection
-                    ? '添加一个彩晶分区来分类管理您的笔记页面。'
-                    : '点击下方按钮创建新页面，所有内容将自动实时保存。'}
+                    ? t('workspace:empty.noSectionDesc')
+                    : t('workspace:empty.noPageDesc')}
               </p>
             </div>
             {!activeNotebook ? (
@@ -1450,7 +1496,7 @@ export function DesktopWorkspace({
                 onClick={() => setNbDialog({ mode: 'create' })}
                 className="btn-crystal px-6 py-2.5 rounded-2xl text-sm font-bold cursor-pointer"
               >
-                + 添加笔记本
+                {t('workspace:notebook.addButton')}
               </button>
             ) : !activeSection ? (
               <button
@@ -1458,7 +1504,7 @@ export function DesktopWorkspace({
                 onClick={() => setSecDialog({ mode: 'create' })}
                 className="btn-crystal px-6 py-2.5 rounded-2xl text-sm font-bold cursor-pointer"
               >
-                + 添加分区
+                {t('workspace:section.addButton')}
               </button>
             ) : (
               <button
@@ -1466,7 +1512,7 @@ export function DesktopWorkspace({
                 onClick={handleAddPage}
                 className="btn-crystal px-6 py-2.5 rounded-2xl text-sm font-bold cursor-pointer"
               >
-                + 添加页面
+                {t('workspace:page.addButton')}
               </button>
             )}
           </div>

@@ -1,4 +1,5 @@
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { Pencil } from 'lucide-react';
 import {
   GEM_COLORS,
@@ -16,8 +17,9 @@ import {
   SectionDialog,
 } from '@client/components/modals/NoteModals';
 import { NotificationBell } from '@client/components/notifications/NotificationBell';
-import { pushAppNotification } from '@client/stores/notifications';
-import { type WorkspaceController, formatRelativeTime } from '@client/stores/useWorkspace';
+import { formatRelativeTime } from '@client/i18n/format';
+import { getActiveNotificationUserId, pushAppNotification } from '@client/stores/notifications';
+import type { WorkspaceController } from '@client/stores/useWorkspace';
 import { burstSparkles, triggerEntranceSheen } from '@client/utils/effects';
 import {
   buildPageMarkdownDocument,
@@ -40,6 +42,7 @@ interface MobileWorkspaceProps {
   screen: MobileScreen;
   onScreenChange: (screen: MobileScreen) => void;
   softGlow: boolean;
+  interactionLocked?: boolean;
   onOpenSearch: () => void;
   onOpenSettings: () => void;
   onLogout: () => void;
@@ -52,11 +55,20 @@ export function MobileWorkspace({
   screen,
   onScreenChange,
   softGlow,
+  interactionLocked = false,
   onOpenSearch,
   onOpenSettings,
   onLogout,
   onToast,
 }: MobileWorkspaceProps) {
+  const { t } = useTranslation(['workspace', 'common', 'notifications']);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [secFilter, setSecFilter] = useState('');
   const [expandedParentIds, setExpandedParentIds] = useState<Set<string>>(() =>
     loadExpandedParentIds(),
@@ -218,47 +230,62 @@ export function MobileWorkspace({
       const md = tiptapJsonToMarkdown(detail.contentJson, detail.contentText);
       const textToCopy = md || detail.contentText || '';
       if (!textToCopy.trim()) {
-        onToast('当前页面内容为空');
+        onToast(t('workspace:toast.pageEmpty'));
         return;
       }
       const ok = await copyTextToClipboard(textToCopy);
       if (ok) {
         burstSparkles(e, softGlow);
-        onToast('✦ 已一键复制编辑器内容');
+        onToast(t('workspace:toast.copiedEditorContent'));
       } else {
-        onToast('复制失败，请检查剪贴板权限');
+        onToast(t('workspace:toast.copyPermissionError'));
       }
     } catch {
-      onToast('复制内容失败');
+      onToast(t('workspace:toast.copyFailed'));
     }
   };
 
   const handleMobileExportMarkdown = async (target: PageSummary, e: MouseEvent) => {
+    const expectedUserId = user.id;
     try {
       let detail = activePage && activePage.id === target.id ? activePage : null;
       if (!detail) {
         const res = await notesApi.getPage(target.id);
         detail = res.page;
       }
-      const mdDoc = buildPageMarkdownDocument(detail);
-      const filename = sanitizeMarkdownFilename(detail.title);
+      if (!mountedRef.current || getActiveNotificationUserId() !== expectedUserId) {
+        return;
+      }
+      const untitled = t('workspace:page.untitled');
+      const mdDoc = buildPageMarkdownDocument(detail, untitled);
+      const filename = sanitizeMarkdownFilename(detail.title, untitled);
       downloadTextFile(filename, mdDoc);
       burstSparkles(e, softGlow);
-      onToast(`✦ 已导出「${filename}」`);
+      onToast(t('workspace:toast.markdownExported', { filename }));
       pushAppNotification({
-        title: '已导出 Markdown',
+        title: t('notifications:items.markdownExportedTitle'),
+        titleKey: 'notifications:items.markdownExportedTitle',
         body: filename,
         category: 'backup',
         severity: 'success',
+        persist: false,
+        expectedUserId,
       });
     } catch {
-      onToast('导出 Markdown 失败');
+      if (!mountedRef.current || getActiveNotificationUserId() !== expectedUserId) {
+        return;
+      }
+      onToast(t('workspace:toast.markdownExportFailed'));
       pushAppNotification({
-        title: '导出 Markdown 失败',
-        body: '生成或下载页面 Markdown 文件时出错，请重试',
+        title: t('notifications:items.markdownExportFailedTitle'),
+        titleKey: 'notifications:items.markdownExportFailedTitle',
+        body: t('notifications:items.markdownExportFailedBody'),
+        bodyKey: 'notifications:items.markdownExportFailedBody',
         category: 'backup',
         severity: 'critical',
         dedupeKey: `backup:md:${target.id}`,
+        persist: false,
+        expectedUserId,
       });
     }
   };
@@ -269,7 +296,7 @@ export function MobileWorkspace({
       <button
         type="button"
         onClick={onOpenSearch}
-        aria-label="全局搜索"
+        aria-label={t('workspace:sidebar.globalSearch')}
         className="w-10 h-10 rounded-2xl flex items-center justify-center cursor-pointer"
         style={{
           background: 'var(--glass-elevated)',
@@ -285,7 +312,7 @@ export function MobileWorkspace({
       <button
         type="button"
         onClick={() => setUserSheetOpen(true)}
-        aria-label="个人账号与设置"
+        aria-label={t('workspace:sidebar.accountAria')}
         className="w-10 h-10 rounded-2xl btn-crystal flex items-center justify-center text-xs font-bold cursor-pointer"
       >
         {user.displayName.slice(0, 1)}
@@ -294,7 +321,10 @@ export function MobileWorkspace({
   );
 
   return (
-    <div className="md:hidden relative z-10 flex-1 flex flex-col h-[100dvh] overflow-hidden">
+    <div
+      className={`md:hidden relative z-10 flex-1 flex flex-col h-[100dvh] overflow-hidden${interactionLocked ? ' pointer-events-none select-none opacity-85' : ''}`}
+      aria-busy={interactionLocked || undefined}
+    >
       {/* ==================== L1: 笔记本（纯净书架，不混排分区） ==================== */}
       {screen === 'notebooks' && (
         <div className="relative flex-1 flex flex-col overflow-hidden animate-crystal">
@@ -321,9 +351,9 @@ export function MobileWorkspace({
                   ★
                 </span>
                 <span className="text-left">
-                  <span className="block text-sm font-bold">星标置顶</span>
+                  <span className="block text-sm font-bold">{t('workspace:sidebar.pinnedTitle')}</span>
                   <span className="block text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                    已置顶 {pinnedPages.length} 个常用页面
+                    {t('workspace:sidebar.pinnedCountMobile', { count: pinnedPages.length })}
                   </span>
                 </span>
               </span>
@@ -339,7 +369,7 @@ export function MobileWorkspace({
                   className="text-xs font-bold uppercase tracking-wider"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  我的笔记本 ({notebooks.length})
+                  {t('workspace:notebook.myNotebooks', { count: notebooks.length })}
                 </span>
               </div>
 
@@ -349,9 +379,9 @@ export function MobileWorkspace({
                   style={{ color: 'var(--text-muted)' }}
                 >
                   <div className="text-sm font-bold" style={{ color: 'var(--text-primary)' }}>
-                    还没有笔记本
+                    {t('workspace:notebook.emptyTitle')}
                   </div>
-                  <div className="text-xs">点击底部「+ 添加笔记本」开启私密记录</div>
+                  <div className="text-xs">{t('workspace:notebook.emptyHint')}</div>
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -380,7 +410,10 @@ export function MobileWorkspace({
                             className="text-xs mt-0.5 font-mono-num"
                             style={{ color: 'var(--text-muted)' }}
                           >
-                            {nb.sectionCount} 个分区 · {nb.pageCount} 页
+                            {t('workspace:notebook.statsMobile', {
+                              sections: nb.sectionCount,
+                              pages: nb.pageCount,
+                            })}
                           </div>
                           {nb.sectionColors.length > 0 && (
                             <div className="flex items-center gap-1 mt-2">
@@ -406,7 +439,7 @@ export function MobileWorkspace({
 
                       <button
                         type="button"
-                        aria-label="编辑笔记本"
+                        aria-label={t('workspace:notebook.edit')}
                         onClick={() => setNbDialog({ mode: 'edit', item: nb })}
                         className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0 cursor-pointer"
                         style={{ color: 'var(--text-muted)' }}
@@ -430,7 +463,7 @@ export function MobileWorkspace({
                   color: 'var(--text-secondary)',
                 }}
               >
-                <span>🗑 回收站（{trashPages.length} 个已删除页面）</span>
+                <span>{t('workspace:sidebar.trashCountMobile', { count: trashPages.length })}</span>
                 <span>›</span>
               </button>
             )}
@@ -450,7 +483,7 @@ export function MobileWorkspace({
                 <path d="M5 12h14" />
                 <path d="M12 5v14" />
               </svg>
-              添加笔记本
+              {t('workspace:notebook.add')}
             </button>
           </div>
         </div>
@@ -473,7 +506,7 @@ export function MobileWorkspace({
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <path d="m15 18-6-6 6-6" />
               </svg>
-              笔记本
+              {t('workspace:notebook.backToNotebooks')}
             </button>
             {renderTopRightActions()}
           </header>
@@ -488,7 +521,10 @@ export function MobileWorkspace({
             <div className="min-w-0">
               <h2 className="text-base font-extrabold truncate">{activeNotebook.name}</h2>
               <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                共 {sections.length} 个分区 · {activeNotebook.pageCount} 个页面
+                {t('workspace:notebook.statsMobileHeader', {
+                  sections: sections.length,
+                  pages: activeNotebook.pageCount,
+                })}
               </div>
             </div>
           </div>
@@ -498,7 +534,7 @@ export function MobileWorkspace({
               type="text"
               value={secFilter}
               onChange={(e) => setSecFilter(e.target.value)}
-              placeholder="筛选此笔记本内的分区..."
+              placeholder={t('workspace:section.filterPlaceholder')}
               className="w-full px-3.5 py-2.5 rounded-2xl text-[16px] outline-none"
               style={{
                 background: 'var(--glass-input)',
@@ -511,7 +547,9 @@ export function MobileWorkspace({
           <div className="flex-1 overflow-y-auto px-4 pt-0.5 pb-28 space-y-2">
             {filteredSections.length === 0 ? (
               <div className="text-center py-12 text-xs" style={{ color: 'var(--text-muted)' }}>
-                {secFilter.trim() ? '没有匹配的分区' : '此笔记本暂无分区，点击底部按钮添加'}
+                {secFilter.trim()
+                  ? t('workspace:section.emptyFilter')
+                  : t('workspace:section.emptyMobile')}
               </div>
             ) : (
               filteredSections.map((sec) => (
@@ -535,12 +573,13 @@ export function MobileWorkspace({
                       className="text-xs font-mono-num shrink-0 flex items-center gap-1"
                       style={{ color: 'var(--text-muted)' }}
                     >
-                      {sec.pageCount} 页 <span className="text-sm">›</span>
+                      {t('workspace:page.pageCount', { count: sec.pageCount })}{' '}
+                      <span className="text-sm">›</span>
                     </span>
                   </button>
                   <button
                     type="button"
-                    aria-label="编辑分区"
+                    aria-label={t('workspace:section.edit')}
                     onClick={() => setSecDialog({ mode: 'edit', item: sec })}
                     className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 cursor-pointer"
                     style={{ color: 'var(--text-muted)' }}
@@ -566,7 +605,7 @@ export function MobileWorkspace({
                 <path d="M5 12h14" />
                 <path d="M12 5v14" />
               </svg>
-              添加分区
+              {t('workspace:section.add')}
             </button>
           </div>
         </div>
@@ -612,16 +651,16 @@ export function MobileWorkspace({
               </svg>
             </button>
             <span className="text-[11px] font-mono-num shrink-0" style={{ color: 'var(--text-muted)' }}>
-              {pages.length} 个页面
+              {t('workspace:page.pageCountLong', { count: pages.length })}
             </span>
           </div>
 
           <div className="flex-1 overflow-y-auto px-3.5 pt-0.5 pb-28 space-y-2.5">
             {visiblePages.length === 0 ? (
               <div className="crystal-card rounded-3xl p-8 text-center space-y-1.5">
-                <div className="text-sm font-bold">当前分区暂无页面</div>
+                <div className="text-sm font-bold">{t('workspace:page.emptySectionMobile')}</div>
                 <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                  点击底部「+ 添加页面」开始记录
+                  {t('workspace:page.emptySectionMobileHint')}
                 </div>
               </div>
             ) : (
@@ -646,7 +685,7 @@ export function MobileWorkspace({
                       >
                         <span className="truncate">
                           {p.parentPageId && <span className="opacity-45 mr-1">└</span>}
-                          {p.title || '无标题页面'}
+                          {p.title || t('workspace:page.untitled')}
                         </span>
                         {p.isPinned && <span className="text-amber-400 text-xs shrink-0">★</span>}
                       </div>
@@ -654,7 +693,7 @@ export function MobileWorkspace({
                         className="text-xs mt-1.5 line-clamp-2 leading-relaxed"
                         style={{ color: 'var(--text-secondary)' }}
                       >
-                        {p.preview || '点击开始书写...'}
+                        {p.preview || t('workspace:page.emptyPreviewMobile')}
                       </div>
                       <div
                         className="text-[11px] font-mono-num mt-2.5"
@@ -666,7 +705,7 @@ export function MobileWorkspace({
                     <div className="flex flex-col items-end justify-between self-stretch shrink-0 gap-2">
                       <button
                         type="button"
-                        aria-label="页面更多操作"
+                        aria-label={t('workspace:page.moreActionsAria')}
                         onClick={() => setActionPage(p)}
                         className="w-10 h-10 -mr-1 -mt-1 rounded-xl flex items-center justify-center shrink-0 cursor-pointer"
                         style={{ color: 'var(--text-muted)' }}
@@ -686,13 +725,13 @@ export function MobileWorkspace({
                           }}
                           title={
                             isExpanded
-                              ? `收起 ${childCount} 个子页面`
-                              : `展开 ${childCount} 个子页面`
+                              ? t('workspace:page.collapseSubpages', { count: childCount })
+                              : t('workspace:page.expandSubpages', { count: childCount })
                           }
                           aria-label={
                             isExpanded
-                              ? `收起 ${childCount} 个子页面`
-                              : `展开 ${childCount} 个子页面`
+                              ? t('workspace:page.collapseSubpages', { count: childCount })
+                              : t('workspace:page.expandSubpages', { count: childCount })
                           }
                           aria-expanded={isExpanded}
                           className="h-7 px-2.5 rounded-full flex items-center gap-1 text-xs font-mono-num font-semibold shrink-0 cursor-pointer transition-colors"
@@ -739,7 +778,7 @@ export function MobileWorkspace({
                 <path d="M5 12h14" />
                 <path d="M12 5v14" />
               </svg>
-              添加页面
+              {t('workspace:page.add')}
             </button>
           </div>
         </div>
@@ -769,7 +808,7 @@ export function MobileWorkspace({
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
                 <path d="m15 18-6-6 6-6" />
               </svg>
-              <span className="max-w-[120px] truncate">{activeSection?.name || '返回'}</span>
+              <span className="max-w-[120px] truncate">{activeSection?.name || t('common:actions.back')}</span>
             </button>
 
             <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>
@@ -786,17 +825,21 @@ export function MobileWorkspace({
                   >
                     ✦
                   </span>{' '}
-                  {syncStatus === 'saving' ? '保存中' : syncStatus === 'dirty' ? '待同步' : '已同步'}
+                  {syncStatus === 'saving'
+                    ? t('workspace:sync.savingShort')
+                    : syncStatus === 'dirty'
+                      ? t('workspace:sync.dirty')
+                      : t('workspace:sync.synced')}
                 </>
               ) : (
-                <span>只读浏览</span>
+                <span>{t('workspace:sync.readonly')}</span>
               )}
             </span>
 
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                aria-label="星标置顶"
+                aria-label={t('workspace:page.pinAction')}
                 onClick={(e) => {
                   if (!activePage.isPinned) burstSparkles(e, softGlow);
                   void workspace.togglePinPage(activePage.id, !activePage.isPinned);
@@ -820,7 +863,7 @@ export function MobileWorkspace({
               </button>
               <button
                 type="button"
-                aria-label="更多页面操作"
+                aria-label={t('workspace:page.moreActionsAria')}
                 onClick={() => setActionPage(activePage)}
                 className="w-10 h-10 rounded-xl flex items-center justify-center cursor-pointer"
                 style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
@@ -842,9 +885,11 @@ export function MobileWorkspace({
               <input
                 ref={titleInputRef}
                 type="text"
+                maxLength={200}
+                disabled={interactionLocked}
                 value={activePage.title}
                 onChange={(e) => workspace.updateActivePageDraft({ title: e.target.value })}
-                placeholder="页面标题"
+                placeholder={t('workspace:page.titlePlaceholder')}
                 className="w-full text-[22px] font-extrabold bg-transparent outline-none mb-2"
                 style={{ color: 'var(--text-primary)' }}
               />
@@ -853,7 +898,7 @@ export function MobileWorkspace({
                 className="w-full text-[22px] font-extrabold mb-2 break-words"
                 style={{ color: 'var(--text-primary)' }}
               >
-                {activePage.title || '无标题页面'}
+                {activePage.title || t('workspace:page.untitled')}
               </h1>
             )}
             <div
@@ -883,7 +928,7 @@ export function MobileWorkspace({
               attachmentRevision={attachmentRevision}
               variant="mobile"
               softGlow={softGlow}
-              editable={mobileEditing}
+              editable={mobileEditing && !interactionLocked}
               onChange={(payload) => workspace.updateActivePageDraft(payload)}
               onBlurSave={() => void workspace.flushPendingSave()}
               onDoneEditing={() => setMobileEditing(false)}
@@ -897,10 +942,10 @@ export function MobileWorkspace({
               onClick={() => setMobileEditing(true)}
               className="btn-crystal fixed right-5 z-30 flex items-center gap-1.5 px-4 py-2.5 rounded-full text-xs font-bold cursor-pointer"
               style={{ bottom: 'max(1.25rem, calc(env(safe-area-inset-bottom) + 0.75rem))' }}
-              aria-label="编辑页面"
+              aria-label={t('workspace:page.editPageAria')}
             >
               <Pencil className="w-3.5 h-3.5" />
-              <span>编辑</span>
+              <span>{t('common:actions.edit')}</span>
             </button>
           )}
         </div>
@@ -920,9 +965,10 @@ export function MobileWorkspace({
             <div className="w-10 h-1 rounded-full mx-auto mb-3 opacity-30" style={{ background: 'var(--text-muted)' }} />
             <div className="flex items-center justify-between mb-3">
               <div>
-                <div className="text-sm font-extrabold">快速切换分区</div>
+                <div className="text-sm font-extrabold">{t('workspace:section.quickSwitchTitle')}</div>
                 <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  {activeNotebook.icon} {activeNotebook.name} · 共 {sections.length} 个分区
+                  {activeNotebook.icon} {activeNotebook.name} ·{' '}
+                  {t('workspace:section.quickSwitchCount', { count: sections.length })}
                 </div>
               </div>
               <button
@@ -934,7 +980,7 @@ export function MobileWorkspace({
                 className="text-xs font-bold px-3 py-1.5 rounded-xl cursor-pointer"
                 style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
               >
-                + 添加分区
+                {t('workspace:section.addButton')}
               </button>
             </div>
             <div className="grid grid-cols-2 gap-2.5 overflow-y-auto py-1">
@@ -960,7 +1006,7 @@ export function MobileWorkspace({
                         style={{ ['--gem-color' as string]: sec.color }}
                       />
                       <span className="text-[11px] font-mono-num" style={{ color: 'var(--text-muted)' }}>
-                        {sec.pageCount} 页
+                        {t('workspace:page.pageCount', { count: sec.pageCount })}
                       </span>
                     </div>
                     <div className="text-xs font-bold truncate" style={{ color: 'var(--text-primary)' }}>
@@ -986,11 +1032,11 @@ export function MobileWorkspace({
             className="crystal-card w-full max-h-[75dvh] rounded-t-[30px] p-5 pb-8 flex flex-col animate-crystal"
           >
             <div className="w-10 h-1 rounded-full mx-auto mb-3 opacity-30" style={{ background: 'var(--text-muted)' }} />
-            <div className="text-sm font-extrabold mb-3">★ 星标置顶页面</div>
+            <div className="text-sm font-extrabold mb-3">{t('workspace:sidebar.pinnedSheetTitle')}</div>
             <div className="space-y-2 overflow-y-auto">
               {pinnedPages.length === 0 ? (
                 <div className="py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  暂无星标置顶页面
+                  {t('workspace:sidebar.pinnedEmpty')}
                 </div>
               ) : (
                 pinnedPages.map((p) => (
@@ -1005,7 +1051,7 @@ export function MobileWorkspace({
                     className="w-full p-3.5 rounded-2xl text-left cursor-pointer"
                     style={{ background: 'var(--glass-subtle)', border: '1px solid var(--border-soft)' }}
                   >
-                    <div className="text-sm font-bold truncate">{p.title || '无标题页面'}</div>
+                    <div className="text-sm font-bold truncate">{p.title || t('workspace:page.untitled')}</div>
                     <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
                       {p.notebookIcon} {p.notebookName} › {p.sectionName}
                     </div>
@@ -1030,21 +1076,23 @@ export function MobileWorkspace({
           >
             <div className="w-10 h-1 rounded-full mx-auto mb-3 opacity-30" style={{ background: 'var(--text-muted)' }} />
             <div className="flex items-center justify-between mb-3">
-              <span className="text-sm font-extrabold">🗑 回收站 ({trashPages.length})</span>
+              <span className="text-sm font-extrabold">
+                {t('workspace:sidebar.trashTitle', { count: trashPages.length })}
+              </span>
               {trashPages.length > 0 && (
                 <button
                   type="button"
                   onClick={() => void workspace.emptyTrash()}
                   className="text-xs font-bold text-rose-500 cursor-pointer"
                 >
-                  清空回收站
+                  {t('workspace:sidebar.emptyTrashFull')}
                 </button>
               )}
             </div>
             <div className="space-y-2 overflow-y-auto">
               {trashPages.length === 0 ? (
                 <div className="py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  回收站为空
+                  {t('workspace:sidebar.trashEmpty')}
                 </div>
               ) : (
                 trashPages.map((p) => (
@@ -1054,7 +1102,7 @@ export function MobileWorkspace({
                     style={{ background: 'var(--glass-subtle)', border: '1px solid var(--border-soft)' }}
                   >
                     <div>
-                      <div className="text-sm font-bold truncate">{p.title || '无标题页面'}</div>
+                      <div className="text-sm font-bold truncate">{p.title || t('workspace:page.untitled')}</div>
                       <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
                         {p.notebookIcon} {p.notebookName} › {p.sectionName}
                       </div>
@@ -1066,7 +1114,7 @@ export function MobileWorkspace({
                         className="flex-1 py-2 rounded-xl text-xs font-bold cursor-pointer"
                         style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                       >
-                        恢复页面
+                        {t('workspace:sidebar.restorePage')}
                       </button>
                       <button
                         type="button"
@@ -1074,7 +1122,7 @@ export function MobileWorkspace({
                         className="px-3.5 py-2 rounded-xl text-xs font-bold text-rose-500 cursor-pointer"
                         style={{ background: 'rgba(244, 63, 94, 0.10)' }}
                       >
-                        彻底删除
+                        {t('workspace:sidebar.deletePermanently')}
                       </button>
                     </div>
                   </div>
@@ -1101,7 +1149,7 @@ export function MobileWorkspace({
               className="text-xs font-bold truncate pb-2"
               style={{ color: 'var(--text-muted)', borderBottom: '1px solid var(--border-soft)' }}
             >
-              {actionPage.title || '无标题页面'}
+              {actionPage.title || t('workspace:page.untitled')}
             </div>
             <button
               type="button"
@@ -1113,7 +1161,7 @@ export function MobileWorkspace({
               className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
               style={{ background: 'var(--glass-subtle)' }}
             >
-              ↳ 添加子页面
+              {t('workspace:page.addSubpageMenu')}
             </button>
             <button
               type="button"
@@ -1126,7 +1174,9 @@ export function MobileWorkspace({
               className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
               style={{ background: 'var(--glass-subtle)' }}
             >
-              {actionPage.isPinned ? '☆ 取消星标置顶' : '★ 切换星标置顶'}
+              {actionPage.isPinned
+                ? t('workspace:page.unpinMenu')
+                : t('workspace:page.pinMenuToggleMobile')}
             </button>
             <button
               type="button"
@@ -1138,7 +1188,7 @@ export function MobileWorkspace({
               className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
               style={{ background: 'var(--glass-subtle)' }}
             >
-              📋 一键复制内容
+              {t('workspace:page.copyContentMenuMobile')}
             </button>
             <button
               type="button"
@@ -1150,7 +1200,7 @@ export function MobileWorkspace({
               className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
               style={{ background: 'var(--glass-subtle)' }}
             >
-              ↓ 导出 Markdown (.md)
+              {t('workspace:page.exportMdMenuMobile')}
             </button>
             <button
               type="button"
@@ -1162,7 +1212,7 @@ export function MobileWorkspace({
               className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
               style={{ background: 'var(--glass-subtle)' }}
             >
-              ⇄ 移动到其他分区
+              {t('workspace:page.moveMenu')}
             </button>
             <button
               type="button"
@@ -1175,7 +1225,7 @@ export function MobileWorkspace({
               className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold text-rose-500 cursor-pointer"
               style={{ background: 'rgba(244, 63, 94, 0.08)' }}
             >
-              🗑 移至回收站
+              {t('workspace:page.moveToTrashMenu')}
             </button>
           </div>
         </div>
@@ -1207,7 +1257,9 @@ export function MobileWorkspace({
                     className="text-[10px] px-2 py-0.5 rounded-md"
                     style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                   >
-                    {user.role === 'admin' ? '管理员' : '成员'}
+                    {user.role === 'admin'
+                      ? t('workspace:sidebar.roleAdmin')
+                      : t('workspace:sidebar.roleMember')}
                   </span>
                 </div>
                 <div className="text-xs font-mono-num truncate" style={{ color: 'var(--text-muted)' }}>
@@ -1224,7 +1276,7 @@ export function MobileWorkspace({
               className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-bold cursor-pointer"
               style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
             >
-              <span>⚙️ 设置</span>
+              <span>⚙️ {t('workspace:sidebar.settings')}</span>
               <span>›</span>
             </button>
             <button
@@ -1236,7 +1288,7 @@ export function MobileWorkspace({
               className="w-full flex items-center justify-between p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
               style={{ background: 'var(--glass-subtle)' }}
             >
-              <span>🗑 回收站</span>
+              <span>{t('workspace:sidebar.trashShort')}</span>
               <span className="text-xs font-mono-num" style={{ color: 'var(--text-muted)' }}>
                 {trashPages.length}
               </span>
@@ -1250,7 +1302,7 @@ export function MobileWorkspace({
               className="w-full p-3.5 rounded-2xl text-sm font-semibold text-rose-500 cursor-pointer text-center"
               style={{ background: 'rgba(244, 63, 94, 0.08)' }}
             >
-              退出登录
+              {t('workspace:sidebar.logout')}
             </button>
           </div>
         </div>

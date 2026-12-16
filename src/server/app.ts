@@ -87,7 +87,9 @@ export function createApp(rawDeps: AppDeps): Hono<AppEnv> {
   app.get('/api/portal/desktop-client', (c) => {
     const opened = deps.desktopRelease?.open() ?? null;
     if (!opened) {
-      return jsonError(c, 404, 'NOT_FOUND', '当前实例尚未提供桌面客户端安装包');
+      return jsonError(c, 404, 'NOT_FOUND', 'Desktop client installer is not available on this instance', {
+        reason: 'desktop_client',
+      });
     }
 
     const fileName = opened.info.fileName.replace(/["\r\n]/g, '');
@@ -112,11 +114,13 @@ export function createApp(rawDeps: AppDeps): Hono<AppEnv> {
   app.route('/api/search', createSearchRoutes(deps));
   app.route('/api/attachments', createAttachmentRoutes(deps));
 
-  app.all('/api/*', (c) => jsonError(c, 404, 'NOT_FOUND', '请求的 API 接口不存在'));
+  app.all('/api/*', (c) =>
+    jsonError(c, 404, 'NOT_FOUND', 'API endpoint not found', { reason: 'api_endpoint' }),
+  );
 
   app.onError((err, c) => {
     console.error('[AirNote Error]', err);
-    return jsonError(c, 500, 'INTERNAL_ERROR', '服务器内部错误，请稍后重试');
+    return jsonError(c, 500, 'INTERNAL_ERROR', 'Internal server error');
   });
 
   return app;

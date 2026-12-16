@@ -9,6 +9,7 @@ import {
   markNotificationsRead,
   pushAppNotification,
   runNotificationAction,
+  setNotificationUser,
 } from '@client/stores/notifications';
 
 function createMemoryStorage() {
@@ -19,6 +20,12 @@ function createMemoryStorage() {
     },
     setItem(key: string, value: string) {
       map.set(key, value);
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    dump() {
+      return Object.fromEntries(map.entries());
     },
   };
 }
@@ -95,11 +102,13 @@ describe('Notification Center & Pake Dock Badge Bridge', () => {
     expect(getNotificationSnapshot().unreadCount).toBe(2);
     expect(setAppBadge).toHaveBeenLastCalledWith(2);
 
-    markNotificationRead(crit1.id);
+    expect(crit1).not.toBeNull();
+    expect(crit2).not.toBeNull();
+    markNotificationRead(crit1!.id);
     expect(getNotificationSnapshot().unreadCount).toBe(1);
     expect(setAppBadge).toHaveBeenLastCalledWith(1);
 
-    markNotificationsRead([crit2.id]);
+    markNotificationsRead([crit2!.id]);
     expect(getNotificationSnapshot().unreadCount).toBe(0);
     expect(clearAppBadge).toHaveBeenCalled();
   });
@@ -208,5 +217,139 @@ describe('Notification Center & Pake Dock Badge Bridge', () => {
     expect(getNotificationSnapshot().unreadCount).toBe(1);
     expect(setAppBadge2).toHaveBeenCalledWith(1);
     expect(clearAppBadge2).not.toHaveBeenCalled();
+  });
+
+  it('isolates notifications per user, strips unowned legacy cache, and never persists sensitive note titles (R4)', () => {
+    const storage = createMemoryStorage();
+    // Simulate legacy unowned cache containing sensitive data from an earlier build
+    storage.setItem(
+      'airnote-notifications-v1',
+      JSON.stringify([
+        {
+          id: 'legacy-1',
+          title: '保存失败',
+          body: 'LEAKED_LEGACY_TITLE',
+          category: 'sync',
+          severity: 'critical',
+          source: 'airnote',
+          createdAt: Date.now(),
+          read: false,
+        },
+      ]),
+    );
+
+    const setAppBadge = vi.fn();
+    const clearAppBadge = vi.fn();
+    installNotificationBridge({
+      win: {} as never,
+      nav: { setAppBadge, clearAppBadge },
+      storage,
+    });
+
+    // Sign in as User A: legacy unowned cache is purged and never shown
+    setNotificationUser('user-a');
+    expect(getNotificationSnapshot().items).toHaveLength(0);
+    expect(storage.getItem('airnote-notifications-v1')).toBeNull();
+
+    // Push a sensitive note-title notification (persist: false) + a normal backup notification
+    pushAppNotification({
+      title: '云端同步保存失败',
+      body: '页面「USER_A_SECRET_TITLE_201」保存失败',
+      category: 'sync',
+      severity: 'critical',
+      persist: false,
+    });
+    pushAppNotification({
+      title: '备份导出完成',
+      body: 'archive.airnote',
+      category: 'backup',
+      severity: 'success',
+    });
+
+    expect(getNotificationSnapshot().items).toHaveLength(2);
+    expect(getNotificationSnapshot().unreadCount).toBe(1);
+    // Sensitive note title must NEVER be written to localStorage
+    const rawDump = JSON.stringify(storage.dump());
+    expect(rawDump).not.toContain('USER_A_SECRET_TITLE_201');
+    expect(rawDump).toContain('archive.airnote');
+
+    // Logout clears in-memory snapshot and Dock badge
+    clearAppBadge.mockClear();
+    setNotificationUser(null);
+    expect(getNotificationSnapshot().items).toHaveLength(0);
+    expect(getNotificationSnapshot().unreadCount).toBe(0);
+    expect(clearAppBadge).toHaveBeenCalled();
+
+    // Sign in as User B: sees zero items from User A
+    setNotificationUser('user-b');
+    expect(getNotificationSnapshot().items).toHaveLength(0);
+    expect(getNotificationSnapshot().unreadCount).toBe(0);
+
+    // Reload and sign back in as User A: only non-sensitive persisted notification survives
+    __resetNotificationsForTest();
+    installNotificationBridge({
+      win: {} as never,
+      nav: { setAppBadge: vi.fn(), clearAppBadge: vi.fn() },
+      storage,
+    });
+    setNotificationUser('user-a');
+    expect(getNotificationSnapshot().items).toHaveLength(1);
+    expect(getNotificationSnapshot().items[0].body).toBe('archive.airnote');
+    expect(getNotificationSnapshot().unreadCount).toBe(0);
+  });
+
+  it('drops delayed cross-user export/attachment notifications via expectedUserId and never persists page filenames (F2)', () => {
+    const storage = createMemoryStorage();
+    const setAppBadge = vi.fn();
+    const clearAppBadge = vi.fn();
+    installNotificationBridge({
+      win: {} as never,
+      nav: { setAppBadge, clearAppBadge },
+      storage,
+    });
+
+    // Account A is active and starts exporting a sensitive page
+    setNotificationUser('user-a');
+    const inSession = pushAppNotification({
+      titleKey: 'notifications:items.markdownExportedTitle',
+      body: 'USER_A_PRIVATE_NOTE.md',
+      category: 'backup',
+      severity: 'success',
+      persist: false,
+      expectedUserId: 'user-a',
+    });
+    expect(inSession).not.toBeNull();
+    expect(getNotificationSnapshot().items).toHaveLength(1);
+    // Page filename must NEVER be persisted to localStorage
+    expect(JSON.stringify(storage.dump())).not.toContain('USER_A_PRIVATE_NOTE.md');
+
+    // Account A logs out -> delayed notification for user-a is dropped
+    setNotificationUser(null);
+    const afterLogout = pushAppNotification({
+      titleKey: 'notifications:items.markdownExportedTitle',
+      body: 'USER_A_DELAYED_EXPORT.md',
+      category: 'backup',
+      severity: 'critical',
+      persist: false,
+      expectedUserId: 'user-a',
+    });
+    expect(afterLogout).toBeNull();
+    expect(getNotificationSnapshot().items).toHaveLength(0);
+    expect(getNotificationSnapshot().unreadCount).toBe(0);
+
+    // Account B logs in -> delayed notification from Account A is dropped and never pollutes B
+    setNotificationUser('user-b');
+    const crossUser = pushAppNotification({
+      titleKey: 'notifications:items.markdownExportedTitle',
+      body: 'USER_A_CROSS_ACCOUNT_LEAK.md',
+      category: 'backup',
+      severity: 'critical',
+      persist: false,
+      expectedUserId: 'user-a',
+    });
+    expect(crossUser).toBeNull();
+    expect(getNotificationSnapshot().items).toHaveLength(0);
+    expect(getNotificationSnapshot().unreadCount).toBe(0);
+    expect(JSON.stringify(storage.dump())).not.toContain('USER_A_CROSS_ACCOUNT_LEAK.md');
   });
 });

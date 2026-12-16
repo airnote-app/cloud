@@ -122,6 +122,7 @@ CREATE TABLE users (
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('admin', 'user')) DEFAULT 'user',
   status TEXT NOT NULL CHECK (status IN ('active', 'disabled')) DEFAULT 'active',
+  locale TEXT,
   totp_secret_enc TEXT,
   totp_enabled INTEGER NOT NULL DEFAULT 0,
   totp_last_step INTEGER,
@@ -243,9 +244,13 @@ CREATE INDEX idx_auth_challenges_user ON auth_challenges(user_id, kind);
 CREATE INDEX idx_audit_logs_created ON audit_logs(created_at DESC);
 ```
 
+> **Schema Migration v2（`users.locale`）**：已有实例升级时自动执行幂等迁移，为 `users` 表追加可空列 `locale TEXT`（`NULL` 表示跟随浏览器语言，合法值为 `'zh-CN'` 或 `'en'`）。若升级后需要回退到旧版本代码，需先回退 `_system_meta.schema_version` 或使用升级前备份的 SQLite 文件。
+
 ---
 
 ## 5. REST API 接口契约
+
+> **结构化错误契约**：所有业务错误统一返回 `{ error: { code, message, details? } }`，其中 `message` 为英文技术描述，`details` 可选携带 `reason`、`params` 或 Zod 校验 `issues: [{ path, key, params? }]`，由前端按当前界面语言本地化展示。
 
 ### 系统健康检查
 - `GET /api/health` — 服务存活探测（无需登录）
@@ -256,7 +261,8 @@ CREATE INDEX idx_audit_logs_created ON audit_logs(created_at DESC);
 - `POST /api/auth/login` — 账号密码校验（返回 `authenticated` 或 `requires_2fa` + `challengeToken`）
 - `POST /api/auth/verify-2fa` — 校验 6 位 TOTP 或 8 位恢复码，签发正式 Session Cookie
 - `POST /api/auth/logout` — 销毁当前 Session 并清除 Cookie
-- `GET /api/auth/me` — 获取当前登录用户信息（含 `role`、`totpEnabled`、`mustChangePassword`）
+- `GET /api/auth/me` — 获取当前登录用户信息（含 `role`、`locale`、`totpEnabled`、`mustChangePassword`）
+- `PATCH /api/auth/me` — 更新当前用户偏好（目前支持 `{ locale: 'zh-CN' | 'en' | null }`，`null` 表示跟随浏览器语言）
 - `POST /api/auth/change-password` — 修改密码（吊销其他设备旧 Session）
 - `POST /api/auth/2fa/setup` — 生成临时 TOTP Secret、QR DataURL 与 `otpauth://` URI
 - `POST /api/auth/2fa/confirm` — 校验 6 位动态码，正式启用 2FA 并一次性返回 8 组恢复码

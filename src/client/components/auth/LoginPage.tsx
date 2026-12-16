@@ -7,10 +7,14 @@ import {
   useRef,
   useState,
 } from 'react';
-import { Download, Laptop, Lock, Monitor, Moon, ShieldCheck, Sparkles, Sun } from 'lucide-react';
+import { Download, Globe, Laptop, Lock, Monitor, Moon, ShieldCheck, Sparkles, Sun } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { LOCALE_OPTIONS } from '@shared/locales';
 import type { AuthUser, PortalInfoResponse } from '@shared/types';
 import { ApiError, authApi, portalApi } from '@client/api/client';
 import { BrandLogo } from '@client/components/BrandLogo';
+import { applyLocalePreference, getActiveLocale, getStoredLocale } from '@client/i18n';
+import { getErrorMessage } from '@client/i18n/errors';
 import { burstSparkles } from '@client/utils/effects';
 import type { ThemeMode } from '@client/utils/theme';
 
@@ -41,6 +45,7 @@ export function LoginPage({
   onAuthenticated,
   onToast,
 }: LoginPageProps) {
+  const { t } = useTranslation(['auth', 'common']);
   const [step, setStep] = useState<'password' | '2fa'>('password');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -87,19 +92,19 @@ export function LoginPage({
     const trimmedUsername = setupUsername.trim();
     const trimmedDisplayName = setupDisplayName.trim();
     if (!trimmedUsername) {
-      setError('请输入管理员登录账号');
+      setError(t('auth:setup.errUsernameRequired'));
       return;
     }
     if (!trimmedDisplayName) {
-      setError('请输入管理员显示姓名');
+      setError(t('auth:setup.errDisplayNameRequired'));
       return;
     }
     if (setupPassword.length < 8) {
-      setError('管理员密码长度至少为 8 位');
+      setError(t('auth:setup.errPasswordMin'));
       return;
     }
     if (setupPassword !== setupConfirmPassword) {
-      setError('两次输入的密码不一致');
+      setError(t('auth:setup.errPasswordMismatch'));
       return;
     }
 
@@ -109,19 +114,21 @@ export function LoginPage({
         username: trimmedUsername,
         displayName: trimmedDisplayName,
         password: setupPassword,
+        locale: getStoredLocale(),
+        welcomeLocale: getActiveLocale(),
       });
       setPortalInfo((prev) => (prev ? { ...prev, initialized: true } : prev));
       onInitialized?.();
       burstSparkles(null, softGlow);
-      onToast('✦ 超级管理员已创建，欢迎使用 AirNote');
+      onToast(t('auth:setup.toastCreated'));
       onAuthenticated(res.user);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'ALREADY_INITIALIZED') {
         setPortalInfo((prev) => (prev ? { ...prev, initialized: true } : prev));
         onInitialized?.();
-        setError('系统已完成初始化，请直接使用账号登录');
+        setError(t('auth:setup.errAlreadyInitialized'));
       } else {
-        setError(err instanceof ApiError ? err.message : '初始化失败，请检查网络连接后重试');
+        setError(getErrorMessage(err, 'auth:setup.errFailed'));
       }
     } finally {
       setLoading(false);
@@ -143,11 +150,11 @@ export function LoginPage({
         window.setTimeout(() => digitRefs.current[0]?.focus(), 60);
       } else {
         burstSparkles(null, softGlow);
-        onToast('✦ 欢迎回到 AirNote');
+        onToast(t('auth:login.toastWelcome'));
         onAuthenticated(res.user);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '登录请求失败，请检查网络连接');
+      setError(getErrorMessage(err, 'auth:login.errFailed'));
     } finally {
       setLoading(false);
     }
@@ -157,11 +164,11 @@ export function LoginPage({
     setError(null);
     const code = useRecovery ? recoveryCode.trim() : (codeOverride ?? digits.join(''));
     if (!useRecovery && !/^\d{6}$/.test(code)) {
-      setError('请输入完整的 6 位动态验证码');
+      setError(t('auth:twoFa.errTotpIncomplete'));
       return;
     }
     if (useRecovery && code.replace(/[\s-]+/g, '').length < 8) {
-      setError('请输入完整的 8 位备用恢复码');
+      setError(t('auth:twoFa.errRecoveryIncomplete'));
       return;
     }
 
@@ -169,13 +176,13 @@ export function LoginPage({
     try {
       const res = await authApi.verify2fa(challengeToken, code, useRecovery);
       burstSparkles(null, softGlow);
-      onToast(useRecovery ? '✦ 备用恢复码验证成功' : '✦ 2FA 验证通过，欢迎回到 AirNote');
+      onToast(useRecovery ? t('auth:twoFa.toastRecoverySuccess') : t('auth:twoFa.toastTotpSuccess'));
       onAuthenticated(res.user);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'CHALLENGE_EXPIRED') {
         setStep('password');
       }
-      setError(err instanceof ApiError ? err.message : '验证失败，请重试');
+      setError(getErrorMessage(err, 'auth:twoFa.errFailed'));
     } finally {
       setLoading(false);
     }
@@ -261,7 +268,7 @@ export function LoginPage({
         </div>
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold truncate">macOS 桌面客户端</span>
+            <span className="text-sm font-semibold truncate">{t('auth:desktopCard.title')}</span>
             <span
               className="font-mono-num text-[11px] px-1.5 py-0.5 rounded-md"
               style={{
@@ -274,8 +281,10 @@ export function LoginPage({
           </div>
           <p className="text-xs mt-0.5 truncate" style={{ color: 'var(--text-muted)' }}>
             {desktopClient?.available
-              ? `轻量原生窗口直连本私有实例${desktopSizeLabel ? ` · ${desktopSizeLabel}` : ''}`
-              : '暂未放置安装包，如需桌面端请联系管理员'}
+              ? t('auth:desktopCard.descAvailable', {
+                  size: desktopSizeLabel ? ` · ${desktopSizeLabel}` : '',
+                })
+              : t('auth:desktopCard.descUnavailable')}
           </p>
         </div>
       </div>
@@ -293,7 +302,7 @@ export function LoginPage({
           }}
         >
           <Download className="w-3.5 h-3.5" style={{ color: 'var(--brand)' }} />
-          <span>下载</span>
+          <span>{t('common:actions.download')}</span>
         </a>
       ) : (
         <span
@@ -304,7 +313,7 @@ export function LoginPage({
             border: '1px solid var(--border-soft)',
           }}
         >
-          仅内部提供
+          {t('auth:desktopCard.internalOnly')}
         </span>
       )}
     </div>
@@ -329,42 +338,68 @@ export function LoginPage({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={(e) => {
-            const nextTheme: ThemeMode =
-              theme === 'light' ? 'dark' : theme === 'dark' ? 'auto' : 'light';
-            onSetTheme(nextTheme, e);
-          }}
-          aria-label={
-            theme === 'light'
-              ? '切换为星钻夜幕主题'
-              : theme === 'dark'
-                ? '切换为自动跟随系统外观'
-                : '切换为冰晶晨露主题'
-          }
-          title={
-            theme === 'light'
-              ? '当前：冰晶晨露（浅色），点击切换为深色'
-              : theme === 'dark'
-                ? '当前：星钻夜幕（深色），点击切换为自动'
-                : '当前：跟随系统（自动），点击切换为浅色'
-          }
-          className="w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition-colors"
-          style={{
-            background: 'var(--glass-panel)',
-            border: '1px solid var(--border-soft)',
-            color: 'var(--text-secondary)',
-          }}
-        >
-          {theme === 'light' ? (
-            <Sun className="w-4 h-4" />
-          ) : theme === 'dark' ? (
-            <Moon className="w-4 h-4" />
-          ) : (
-            <Monitor className="w-4 h-4" />
-          )}
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              const current = getActiveLocale();
+              const idx = LOCALE_OPTIONS.findIndex((opt) => opt.code === current);
+              const next = LOCALE_OPTIONS[(idx + 1) % LOCALE_OPTIONS.length];
+              if (next) void applyLocalePreference(next.code);
+            }}
+            aria-label={t('common:language.switchAria')}
+            title={t('common:language.switchAria')}
+            className="h-9 px-2.5 rounded-xl flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors"
+            style={{
+              background: 'var(--glass-panel)',
+              border: '1px solid var(--border-soft)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <Globe className="w-3.5 h-3.5" />
+            <span>
+              {LOCALE_OPTIONS.find((opt) => opt.code === getActiveLocale())?.shortLabel ??
+                LOCALE_OPTIONS[0].shortLabel}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              const nextTheme: ThemeMode =
+                theme === 'light' ? 'dark' : theme === 'dark' ? 'auto' : 'light';
+              onSetTheme(nextTheme, e);
+            }}
+            aria-label={
+              theme === 'light'
+                ? t('auth:header.themeAriaToDark')
+                : theme === 'dark'
+                  ? t('auth:header.themeAriaToAuto')
+                  : t('auth:header.themeAriaToLight')
+            }
+            title={
+              theme === 'light'
+                ? t('auth:header.themeTitleLight')
+                : theme === 'dark'
+                  ? t('auth:header.themeTitleDark')
+                  : t('auth:header.themeTitleAuto')
+            }
+            className="w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition-colors"
+            style={{
+              background: 'var(--glass-panel)',
+              border: '1px solid var(--border-soft)',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            {theme === 'light' ? (
+              <Sun className="w-4 h-4" />
+            ) : theme === 'dark' ? (
+              <Moon className="w-4 h-4" />
+            ) : (
+              <Monitor className="w-4 h-4" />
+            )}
+          </button>
+        </div>
       </header>
 
       {/* 主体居中私有门户 */}
@@ -380,32 +415,30 @@ export function LoginPage({
               }}
             >
               <Sparkles className="w-3.5 h-3.5" />
-              <span>{isSetupMode ? '首次部署初始化' : '私有云端笔记空间'}</span>
+              <span>{isSetupMode ? t('auth:portal.badgeSetup') : t('auth:portal.badgeLogin')}</span>
             </div>
 
             <div>
               <h1 className="text-4xl font-extrabold tracking-tight leading-[1.18]">
-                {isSetupMode ? '欢迎来到 AirNote' : '轻盈如风，私密如初'}
+                {isSetupMode ? t('auth:portal.headlineSetup') : t('auth:portal.headlineLogin')}
               </h1>
               <p
                 className="text-[15px] mt-4 leading-relaxed max-w-[400px]"
                 style={{ color: 'var(--text-secondary)' }}
               >
-                {isSetupMode
-                  ? '系统尚未初始化。创建首位超级管理员账号后，即可立即开启私有云端笔记空间，并随时在设置中邀请其他成员或开启 2FA 保护。'
-                  : '受邀成员专属的多端云端记事本。笔记本、彩晶分区与页面层级清晰有序，数据严格隔离存储于本私有实例。'}
+                {isSetupMode ? t('auth:portal.descSetup') : t('auth:portal.descLogin')}
               </p>
             </div>
 
             <div className="flex flex-wrap gap-2.5">
               {(isSetupMode
                 ? [
-                    { icon: ShieldCheck, label: '初始化后自动登录' },
-                    { icon: Lock, label: '完成后自动关闭此入口' },
+                    { icon: ShieldCheck, label: t('auth:portal.pillAutoLogin') },
+                    { icon: Lock, label: t('auth:portal.pillCloseEntry') },
                   ]
                 : [
-                    { icon: Lock, label: '封闭邀请制' },
-                    { icon: ShieldCheck, label: '自选 2FA 保护' },
+                    { icon: Lock, label: t('auth:portal.pillInviteOnly') },
+                    { icon: ShieldCheck, label: t('auth:portal.pillOptional2fa') },
                   ]
               ).map(({ icon: Icon, label }) => (
                 <span
@@ -435,17 +468,17 @@ export function LoginPage({
                 </div>
                 <h2 className="text-2xl font-extrabold tracking-tight">
                   {isSetupMode
-                    ? '初始化超级管理员'
+                    ? t('auth:card.titleSetup')
                     : step === 'password'
-                      ? '登录 AirNote'
-                      : '两步安全验证'}
+                      ? t('auth:card.titleLogin')
+                      : t('auth:card.title2fa')}
                 </h2>
                 <p className="text-xs mt-1.5" style={{ color: 'var(--text-muted)' }}>
                   {isSetupMode
-                    ? '设置首位管理员账号，完成后将自动切换为封闭邀请制'
+                    ? t('auth:card.subtitleSetup')
                     : step === 'password'
-                      ? '请使用受邀成员账号进入你的私密工作台'
-                      : '验证通过后将建立加密会话'}
+                      ? t('auth:card.subtitleLogin')
+                      : t('auth:card.subtitle2fa')}
                 </p>
               </div>
 
@@ -470,7 +503,7 @@ export function LoginPage({
                       className="block text-xs font-semibold mb-1.5"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      管理员登录账号 / 邮箱
+                      {t('auth:setup.usernameLabel')}
                     </label>
                     <input
                       id="setup-username"
@@ -481,7 +514,7 @@ export function LoginPage({
                       maxLength={100}
                       value={setupUsername}
                       onChange={(e) => setSetupUsername(e.target.value)}
-                      placeholder="例如：admin@airnote.local"
+                      placeholder={t('auth:setup.usernamePlaceholder')}
                       className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
                       style={{
                         background: 'var(--glass-input)',
@@ -497,7 +530,7 @@ export function LoginPage({
                       className="block text-xs font-semibold mb-1.5"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      显示姓名
+                      {t('auth:setup.displayNameLabel')}
                     </label>
                     <input
                       id="setup-display-name"
@@ -507,7 +540,7 @@ export function LoginPage({
                       maxLength={60}
                       value={setupDisplayName}
                       onChange={(e) => setSetupDisplayName(e.target.value)}
-                      placeholder="例如：管理员"
+                      placeholder={t('auth:setup.displayNamePlaceholder')}
                       className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
                       style={{
                         background: 'var(--glass-input)',
@@ -523,7 +556,7 @@ export function LoginPage({
                       className="block text-xs font-semibold mb-1.5"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      管理员密码（至少 8 位）
+                      {t('auth:setup.passwordLabel')}
                     </label>
                     <input
                       id="setup-password"
@@ -534,7 +567,7 @@ export function LoginPage({
                       maxLength={128}
                       value={setupPassword}
                       onChange={(e) => setSetupPassword(e.target.value)}
-                      placeholder="请输入安全密码"
+                      placeholder={t('auth:setup.passwordPlaceholder')}
                       className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
                       style={{
                         background: 'var(--glass-input)',
@@ -550,7 +583,7 @@ export function LoginPage({
                       className="block text-xs font-semibold mb-1.5"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      确认密码
+                      {t('auth:setup.confirmPasswordLabel')}
                     </label>
                     <input
                       id="setup-confirm-password"
@@ -561,7 +594,7 @@ export function LoginPage({
                       maxLength={128}
                       value={setupConfirmPassword}
                       onChange={(e) => setSetupConfirmPassword(e.target.value)}
-                      placeholder="请再次输入密码"
+                      placeholder={t('auth:setup.confirmPasswordPlaceholder')}
                       className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
                       style={{
                         background: 'var(--glass-input)',
@@ -576,7 +609,7 @@ export function LoginPage({
                     disabled={loading}
                     className="btn-crystal w-full py-3 rounded-2xl text-sm font-semibold cursor-pointer mt-1"
                   >
-                    {loading ? '正在初始化...' : '创建管理员并进入工作台'}
+                    {loading ? t('auth:setup.submitting') : t('auth:setup.submit')}
                   </button>
 
                   <div className="text-center pt-1.5">
@@ -589,7 +622,7 @@ export function LoginPage({
                       }}
                     >
                       <Lock className="w-3 h-3" />
-                      初始化完成后此入口永久关闭，后续成员由管理员创建
+                      {t('auth:setup.footerNote')}
                     </span>
                   </div>
                 </form>
@@ -601,7 +634,7 @@ export function LoginPage({
                       className="block text-xs font-semibold mb-1.5"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      账号 / 邮箱
+                      {t('auth:login.usernameLabel')}
                     </label>
                     <input
                       id="login-username"
@@ -610,7 +643,7 @@ export function LoginPage({
                       required
                       value={username}
                       onChange={(e) => setUsername(e.target.value)}
-                      placeholder="请输入受邀登录账号"
+                      placeholder={t('auth:login.usernamePlaceholder')}
                       className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
                       style={{
                         background: 'var(--glass-input)',
@@ -626,7 +659,7 @@ export function LoginPage({
                       className="block text-xs font-semibold mb-1.5"
                       style={{ color: 'var(--text-secondary)' }}
                     >
-                      密码
+                      {t('auth:login.passwordLabel')}
                     </label>
                     <input
                       id="login-password"
@@ -635,7 +668,7 @@ export function LoginPage({
                       required
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="请输入登录密码"
+                      placeholder={t('auth:login.passwordPlaceholder')}
                       className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none transition-colors"
                       style={{
                         background: 'var(--glass-input)',
@@ -650,7 +683,7 @@ export function LoginPage({
                     disabled={loading}
                     className="btn-crystal w-full py-3 rounded-2xl text-sm font-semibold cursor-pointer"
                   >
-                    {loading ? '正在验证...' : '登录'}
+                    {loading ? t('auth:login.submitting') : t('auth:login.submit')}
                   </button>
 
                   <div className="text-center pt-2">
@@ -663,7 +696,7 @@ export function LoginPage({
                       }}
                     >
                       <Lock className="w-3 h-3" />
-                      仅限受邀成员使用，如需账号请联系管理员
+                      {t('auth:login.footerNote')}
                     </span>
                   </div>
                 </form>
@@ -685,17 +718,19 @@ export function LoginPage({
                   >
                     {useRecovery ? (
                       <>
-                        请输入开启 2FA 时保存的{' '}
-                        <strong style={{ color: 'var(--text-primary)' }}>8 位一次性备用恢复码</strong>
-                        （使用后立即作废）。
+                        {t('auth:twoFa.recoveryHintPrefix')}
+                        <strong style={{ color: 'var(--text-primary)' }}>
+                          {t('auth:twoFa.recoveryHintStrong')}
+                        </strong>
+                        {t('auth:twoFa.recoveryHintSuffix')}
                       </>
                     ) : (
                       <>
-                        该账号已开启 2FA，请输入{' '}
+                        {t('auth:twoFa.totpHintPrefix')}
                         <strong style={{ color: 'var(--text-primary)' }}>
-                          Google / Microsoft Authenticator
-                        </strong>{' '}
-                        中的 6 位动态验证码。
+                          {t('auth:twoFa.totpHintStrong')}
+                        </strong>
+                        {t('auth:twoFa.totpHintSuffix')}
                       </>
                     )}
                   </div>
@@ -706,7 +741,7 @@ export function LoginPage({
                       autoFocus
                       value={recoveryCode}
                       onChange={(e) => setRecoveryCode(e.target.value)}
-                      placeholder="例如：ABCD-EFGH"
+                      placeholder={t('auth:twoFa.recoveryPlaceholder')}
                       className="font-mono-num w-full px-4 py-3 rounded-2xl text-center text-[16px] sm:text-lg font-bold tracking-[0.2em] uppercase outline-none"
                       style={{
                         background: 'var(--glass-input)',
@@ -730,7 +765,7 @@ export function LoginPage({
                           onChange={(e) => handleDigitChange(idx, e.target.value)}
                           onKeyDown={(e) => handleDigitKeyDown(idx, e)}
                           onPaste={handleDigitPaste}
-                          aria-label={`验证码第 ${idx + 1} 位`}
+                          aria-label={t('auth:twoFa.digitAria', { index: idx + 1 })}
                           className="font-mono-num h-12 rounded-2xl text-center text-[18px] font-bold outline-none transition-all"
                           style={{
                             background: 'var(--glass-input)',
@@ -752,14 +787,14 @@ export function LoginPage({
                       className="px-4 py-2.5 rounded-2xl text-xs font-semibold cursor-pointer"
                       style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
                     >
-                      返回
+                      {t('common:actions.back')}
                     </button>
                     <button
                       type="submit"
                       disabled={loading}
                       className="btn-crystal flex-1 py-2.5 rounded-2xl text-sm font-semibold cursor-pointer"
                     >
-                      {loading ? '正在校验...' : '验证并进入'}
+                      {loading ? t('auth:twoFa.submitting') : t('auth:twoFa.submit')}
                     </button>
                   </div>
 
@@ -773,7 +808,7 @@ export function LoginPage({
                       className="text-xs font-semibold cursor-pointer hover:underline"
                       style={{ color: 'var(--brand)' }}
                     >
-                      {useRecovery ? '改用 6 位动态验证码' : '无法访问密码器？使用 8 位备用恢复码'}
+                      {useRecovery ? t('auth:twoFa.switchToTotp') : t('auth:twoFa.switchToRecovery')}
                     </button>
                   </div>
                 </form>

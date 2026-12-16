@@ -1,5 +1,9 @@
 import { Hono } from 'hono';
-import { updatePageSchema } from '../../shared/validators.js';
+import {
+  updatePageSchema,
+  validationErrorDetails,
+  validationErrorMessage,
+} from '../../shared/validators.js';
 import { type AppDeps, type AppEnv, emitWorkspaceEvent, jsonError } from '../context.js';
 import { createScopedDb } from '../db/scoped.js';
 import { createRequireAuth } from '../middleware/auth.js';
@@ -56,7 +60,7 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
     const scoped = createScopedDb(deps.db, c.get('user').id);
     const page = scoped.getPage(c.req.param('id'));
     if (!page) {
-      return jsonError(c, 404, 'NOT_FOUND', '页面不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Page not found', { reason: 'page' });
     }
     return c.json({ page });
   });
@@ -70,21 +74,24 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '页面更新参数不正确',
+        validationErrorMessage(parsed.error, 'Invalid page update payload'),
+        validationErrorDetails(parsed.error),
       );
     }
 
     const scoped = createScopedDb(deps.db, c.get('user').id);
     const result = scoped.updatePageWithCheck(c.req.param('id'), parsed.data);
     if (result.status === 'not_found') {
-      return jsonError(c, 404, 'NOT_FOUND', '页面、目标分区或父页面不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Page, target section, or parent page not found', {
+        reason: 'page_or_target',
+      });
     }
     if (result.status === 'conflict') {
       return jsonError(
         c,
         409,
         'PAGE_CONFLICT',
-        '该页面已在其他设备上更新，请确认是否加载最新版本',
+        'Page has been updated on another device',
         { serverPage: result.serverPage },
       );
     }
@@ -121,7 +128,7 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
 
     const deleted = scoped.deletePage(pageId, permanent);
     if (!deleted) {
-      return jsonError(c, 404, 'NOT_FOUND', '页面不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Page not found', { reason: 'page' });
     }
     if (permanent && attachmentPaths.length > 0) {
       await deps.storage.deleteMany(userId, attachmentPaths);

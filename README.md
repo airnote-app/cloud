@@ -22,7 +22,7 @@
 - **SQLite WAL + FTS5 毫秒级全文检索**：桌面端 `⌘K` / 移动端右上角搜索按钮直达，支持中英文混合检索与高亮片段，严格按 `user_id` 隔离。
 - **封闭邀请制与自选 2FA**：禁止自助注册；Argon2id 密码哈希；用户登录后可自主开启/关闭标准 RFC 6238 TOTP（兼容 Google / Microsoft Authenticator，含 QR 码、移动端优先 Base32 复制与 `otpauth://` 直连、±30s 容错、防重放、8 组一次性备用恢复码）；IP + 账号双维度防爆破限流。
 - **管理员控制台（严格隐私边界）**：仅 `admin` 可见，支持成员创建（自动生成高强度一次性初始密码）、启用/停用（停用即时吊销全部活跃 Session）、重置密码、解绑 2FA 与安全审计日志分页；**不提供任何读取或统计他人笔记的入口**。
-- **全端自适应 UI**：「冰晶晨露 / 星钻夜幕」双主题 + 「璀璨 / 柔和」两档光效；桌面端悬浮三栏 + 专注模式；移动端纯净四级钻取（L1 笔记本 → L2 分区 → L3 页面 → L4 沉浸编辑）。
+- **全端自适应 UI 与中英双语**：「冰晶晨露 / 星钻夜幕」双主题（英文 `Light / Dark / System`）+「璀璨 / 柔和」两档光效；原生支持简体中文（`zh-CN`）与英文（`en`）实时切换与账号级语言同步；桌面端悬浮三栏 + 专注模式；移动端纯净四级钻取（L1 笔记本 → L2 分区 → L3 页面 → L4 沉浸编辑）。
 
 ---
 
@@ -62,8 +62,10 @@ npm run init-admin
 也支持非交互参数方式（生产容器环境可使用 `npm run init-admin:prod`）：
 
 ```bash
-npm run init-admin -- --username admin@airnote.local --display-name 管理员 --password 'YourStrongPassword!1'
+npm run init-admin -- --username admin@airnote.local --display-name 管理员 --password 'YourStrongPassword!1' --locale zh-CN
 ```
+
+> 可选 `--locale zh-CN|en` 指定首位管理员的初始界面与欢迎示例笔记本语言（默认 `zh-CN`）。
 
 ### 3. 开发模式运行
 

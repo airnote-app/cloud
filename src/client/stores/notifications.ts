@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react';
+import i18n from '@client/i18n';
 
 export type NotificationCategory = 'system' | 'download' | 'sync' | 'attachment' | 'backup';
 export type NotificationSeverity = 'critical' | 'info' | 'success';
@@ -6,13 +7,18 @@ export type NotificationSource = 'pake' | 'web' | 'airnote';
 
 export interface NotificationAction {
   label: string;
+  labelKey?: string;
   type: 'reveal_download';
 }
 
 export interface AppNotificationItem {
   id: string;
   title: string;
+  titleKey?: string;
+  titleParams?: Record<string, string | number>;
   body?: string;
+  bodyKey?: string;
+  bodyParams?: Record<string, string | number>;
   category: NotificationCategory;
   severity: NotificationSeverity;
   source: NotificationSource;
@@ -20,11 +26,17 @@ export interface AppNotificationItem {
   read: boolean;
   action?: NotificationAction;
   dedupeKey?: string;
+  /** When false, item stays in memory for the active session and is never written to localStorage. */
+  persist?: boolean;
 }
 
 export interface PushNotificationInput {
-  title: string;
+  title?: string;
+  titleKey?: string;
+  titleParams?: Record<string, string | number>;
   body?: string;
+  bodyKey?: string;
+  bodyParams?: Record<string, string | number>;
   category: NotificationCategory;
   severity: NotificationSeverity;
   source?: NotificationSource;
@@ -33,6 +45,10 @@ export interface PushNotificationInput {
   action?: NotificationAction;
   dedupeKey?: string;
   createdAt?: number;
+  /** Set false for notifications carrying sensitive note titles so they never persist to localStorage. */
+  persist?: boolean;
+  /** Optional account guard: drop notification if the active authenticated user has changed. */
+  expectedUserId?: string;
 }
 
 export interface NotificationSnapshot {
@@ -60,10 +76,11 @@ interface BridgeNavigator {
 export interface NotificationBridgeEnv {
   win?: BridgeWindow;
   nav?: BridgeNavigator;
-  storage?: Pick<Storage, 'getItem' | 'setItem'> | null;
+  storage?: Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'removeItem'>> | null;
 }
 
-const STORAGE_KEY = 'airnote-notifications-v1';
+const LEGACY_STORAGE_KEY = 'airnote-notifications-v1';
+const USER_STORAGE_PREFIX = 'airnote-notifications-v2:';
 const MAX_ITEMS = 30;
 const DEDUPE_WINDOW_MS = 5000;
 
@@ -72,12 +89,14 @@ let snapshot: NotificationSnapshot = { items: [], unreadCount: 0 };
 const listeners = new Set<() => void>();
 
 let bridgeInstalled = false;
-let activeStorage: Pick<Storage, 'getItem' | 'setItem'> | null = null;
+let userScopingEnabled = false;
+let activeUserId: string | null = null;
+let activeStorage: (Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'removeItem'>>) | null = null;
 let nativeSetAppBadge: ((count?: number) => Promise<void> | void) | null = null;
 let nativeClearAppBadge: (() => Promise<void> | void) | null = null;
 let activeWin: BridgeWindow | null = null;
 
-function getDefaultStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
+function getDefaultStorage(): (Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'removeItem'>>) | null {
   try {
     if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
       return globalThis.localStorage;
@@ -86,6 +105,27 @@ function getDefaultStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
     // Ignore restricted storage environments
   }
   return null;
+}
+
+function resolveStorageKey(): string | null {
+  if (!userScopingEnabled) return LEGACY_STORAGE_KEY;
+  if (!activeUserId) return null;
+  return `${USER_STORAGE_PREFIX}${activeUserId}`;
+}
+
+function purgeLegacyUnownedStorage(
+  storage: (Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'removeItem'>>) | null,
+): void {
+  if (!storage) return;
+  try {
+    if (typeof storage.removeItem === 'function') {
+      storage.removeItem(LEGACY_STORAGE_KEY);
+    } else if (storage.getItem(LEGACY_STORAGE_KEY) !== null) {
+      storage.setItem(LEGACY_STORAGE_KEY, '[]');
+    }
+  } catch {
+    // Ignore restricted storage environments
+  }
 }
 
 function makeId(): string {
@@ -104,10 +144,13 @@ function isValidSource(v: unknown): v is NotificationSource {
   return v === 'pake' || v === 'web' || v === 'airnote';
 }
 
-function loadFromStorage(storage: Pick<Storage, 'getItem' | 'setItem'> | null): AppNotificationItem[] {
-  if (!storage) return [];
+function loadFromStorage(
+  storage: (Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'removeItem'>>) | null,
+  storageKey: string | null = resolveStorageKey(),
+): AppNotificationItem[] {
+  if (!storage || !storageKey) return [];
   try {
-    const raw = storage.getItem(STORAGE_KEY);
+    const raw = storage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -131,10 +174,15 @@ function loadFromStorage(storage: Pick<Storage, 'getItem' | 'setItem'> | null): 
   }
 }
 
-function saveToStorage(storage: Pick<Storage, 'getItem' | 'setItem'> | null, nextItems: AppNotificationItem[]): void {
-  if (!storage) return;
+function saveToStorage(
+  storage: (Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'removeItem'>>) | null,
+  nextItems: AppNotificationItem[],
+): void {
+  const storageKey = resolveStorageKey();
+  if (!storage || !storageKey) return;
   try {
-    storage.setItem(STORAGE_KEY, JSON.stringify(nextItems.slice(0, MAX_ITEMS)));
+    const persistable = nextItems.filter((item) => item.persist !== false).slice(0, MAX_ITEMS);
+    storage.setItem(storageKey, JSON.stringify(persistable));
   } catch {
     // Ignore storage quota / privacy errors
   }
@@ -176,12 +224,47 @@ function commit(nextItems: AppNotificationItem[], syncBadge = true): void {
 }
 
 function hydrateIfNeeded(): void {
-  if (items.length > 0 || bridgeInstalled) return;
+  if (items.length > 0 || bridgeInstalled || userScopingEnabled) return;
   const storage = activeStorage ?? getDefaultStorage();
   const loaded = loadFromStorage(storage);
   if (loaded.length > 0) {
     items = loaded;
     snapshot = { items, unreadCount: computeUnreadCount(items) };
+  }
+}
+
+/**
+ * Bind notification center state and persistence to a specific authenticated user.
+ * Passing `null` (logout / unauthenticated) immediately clears in-memory items and the Dock badge,
+ * and ensures legacy unowned caches are never exposed to another account.
+ */
+export function getActiveNotificationUserId(): string | null {
+  return activeUserId;
+}
+
+export function setNotificationUser(userId: string | null): void {
+  const storage = activeStorage ?? getDefaultStorage();
+  userScopingEnabled = true;
+  purgeLegacyUnownedStorage(storage);
+
+  if (!userId) {
+    activeUserId = null;
+    items = [];
+    snapshot = { items: [], unreadCount: 0 };
+    syncDockBadge(0);
+    for (const listener of listeners) {
+      listener();
+    }
+    return;
+  }
+
+  activeUserId = userId;
+  items = loadFromStorage(storage, `${USER_STORAGE_PREFIX}${userId}`);
+  const unreadCount = computeUnreadCount(items);
+  snapshot = { items, unreadCount };
+  syncDockBadge(unreadCount);
+  for (const listener of listeners) {
+    listener();
   }
 }
 
@@ -206,11 +289,20 @@ export function useNotifications(): NotificationSnapshot {
  * Only `critical` notifications default to unread (and therefore trigger the macOS Dock badge).
  * `success` and `info` notifications default to read history entries and never trigger the Dock badge.
  */
-export function pushAppNotification(input: PushNotificationInput): AppNotificationItem {
+export function pushAppNotification(input: PushNotificationInput): AppNotificationItem | null {
   hydrateIfNeeded();
+  if (userScopingEnabled && input.expectedUserId && input.expectedUserId !== activeUserId) {
+    return null;
+  }
   const now = input.createdAt ?? Date.now();
-  const title = input.title.trim() || '应用通知';
-  const body = input.body?.trim() || undefined;
+  const resolvedTitle =
+    input.title?.trim() ||
+    (input.titleKey ? String(i18n.t(input.titleKey as never, (input.titleParams ?? {}) as never)) : '') ||
+    i18n.t('notifications:items.defaultTitle');
+  const resolvedBody =
+    input.body?.trim() ||
+    (input.bodyKey ? String(i18n.t(input.bodyKey as never, (input.bodyParams ?? {}) as never)) : undefined) ||
+    undefined;
   const read = input.read ?? input.severity !== 'critical';
   const source: NotificationSource = input.source ?? 'airnote';
 
@@ -222,16 +314,23 @@ export function pushAppNotification(input: PushNotificationInput): AppNotificati
       const existing = items[existingIdx];
       // Prefer the richer body when merging e.g. generic pakeToast("下载失败~") + Notification("下载失败: foo.pdf")
       const mergedBody =
-        body && (!existing.body || body.length >= existing.body.length) ? body : existing.body;
-      const mergedTitle =
-        existing.title === '文件下载失败' && title && title !== '文件下载失败' ? title : existing.title;
+        resolvedBody && (!existing.body || resolvedBody.length >= existing.body.length)
+          ? resolvedBody
+          : existing.body;
+      const isGenericDownloadFail = existing.titleKey === 'notifications:items.downloadFailedTitle';
+      const useNewTitle = isGenericDownloadFail && Boolean(resolvedTitle) && input.titleKey !== 'notifications:items.downloadFailedTitle';
       const merged: AppNotificationItem = {
         ...existing,
-        title: mergedTitle,
+        title: useNewTitle ? resolvedTitle : existing.title,
+        titleKey: useNewTitle ? input.titleKey : existing.titleKey,
+        titleParams: useNewTitle ? input.titleParams : existing.titleParams,
         body: mergedBody,
+        bodyKey: mergedBody === resolvedBody ? input.bodyKey : existing.bodyKey,
+        bodyParams: mergedBody === resolvedBody ? input.bodyParams : existing.bodyParams,
         createdAt: now,
         read: existing.read && read,
         action: input.action ?? existing.action,
+        persist: existing.persist === false || input.persist === false ? false : undefined,
       };
       const next = [merged, ...items.filter((_, idx) => idx !== existingIdx)];
       commit(next, true);
@@ -241,8 +340,12 @@ export function pushAppNotification(input: PushNotificationInput): AppNotificati
 
   const nextItem: AppNotificationItem = {
     id: makeId(),
-    title,
-    body,
+    title: resolvedTitle,
+    titleKey: input.titleKey,
+    titleParams: input.titleParams,
+    body: resolvedBody,
+    bodyKey: input.bodyKey,
+    bodyParams: input.bodyParams,
     category: input.category,
     severity: input.severity,
     source,
@@ -250,6 +353,7 @@ export function pushAppNotification(input: PushNotificationInput): AppNotificati
     read,
     action: input.action,
     dedupeKey: input.dedupeKey,
+    ...(input.persist === false ? { persist: false } : {}),
   };
 
   commit([nextItem, ...items], true);
@@ -333,7 +437,7 @@ function classifyPakeToast(msg: string, action?: string): PushNotificationInput 
   // Failure / directory write error -> critical (triggers Dock badge, deduped with Pake Notification)
   if (/下载失败|无法保存到下载目录|download failed|cannot save to the download/i.test(normalized)) {
     return {
-      title: '文件下载失败',
+      titleKey: 'notifications:items.downloadFailedTitle',
       body: normalized,
       category: 'download',
       severity: 'critical',
@@ -345,13 +449,20 @@ function classifyPakeToast(msg: string, action?: string): PushNotificationInput 
   // Download completed -> read-only history entry (never triggers Dock badge)
   if (/下载成功|download successful/i.test(normalized)) {
     return {
-      title: '文件下载完成',
+      titleKey: 'notifications:items.downloadCompletedTitle',
       body: normalized.replace(/~$/, ''),
       category: 'download',
       severity: 'success',
       source: 'pake',
       read: true,
-      action: action === 'reveal_download' ? { label: '在文件夹中显示', type: 'reveal_download' } : undefined,
+      action:
+        action === 'reveal_download'
+          ? {
+              label: i18n.t('notifications:items.revealInFolder'),
+              labelKey: 'notifications:items.revealInFolder',
+              type: 'reveal_download',
+            }
+          : undefined,
     };
   }
 
@@ -442,7 +553,8 @@ export function installNotificationBridge(env?: NotificationBridgeEnv): void {
 
         const isDownloadErr = isDownloadErrorNotification(this.title, this.body);
         pushAppNotification({
-          title: this.title || '系统通知',
+          title: this.title || undefined,
+          titleKey: this.title ? undefined : 'notifications:items.systemTitle',
           body: this.body || undefined,
           category: isDownloadErr ? 'download' : 'system',
           severity: 'critical',
@@ -536,8 +648,12 @@ export function installNotificationBridge(env?: NotificationBridgeEnv): void {
     const managedSetAppBadge = (count?: number): Promise<void> => {
       if (count === undefined || (typeof count === 'number' && Number.isFinite(count) && count > 0)) {
         pushAppNotification({
-          title: '桌面角标提醒',
-          body: count === undefined ? '收到新的角标提示' : `收到 ${Math.floor(count)} 条角标提醒`,
+          titleKey: 'notifications:items.badgeReminderTitle',
+          bodyKey:
+            count === undefined
+              ? 'notifications:items.badgeReminderBodyDefault'
+              : 'notifications:items.badgeReminderBodyCount',
+          bodyParams: count === undefined ? undefined : { count: Math.floor(count) },
           category: 'system',
           severity: 'critical',
           source: 'web',
@@ -582,6 +698,8 @@ export function __resetNotificationsForTest(): void {
   snapshot = { items: [], unreadCount: 0 };
   listeners.clear();
   bridgeInstalled = false;
+  userScopingEnabled = false;
+  activeUserId = null;
   activeStorage = null;
   nativeSetAppBadge = null;
   nativeClearAppBadge = null;

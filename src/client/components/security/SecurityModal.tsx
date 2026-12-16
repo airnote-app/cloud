@@ -1,6 +1,8 @@
 import { type FormEvent, type MouseEvent, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { AuthUser, TotpSetupResponse } from '@shared/types';
-import { ApiError, authApi } from '@client/api/client';
+import { authApi } from '@client/api/client';
+import { getErrorMessage } from '@client/i18n/errors';
 import { burstSparkles } from '@client/utils/effects';
 
 interface SecuritySettingsPanelProps {
@@ -16,6 +18,7 @@ export function SecuritySettingsPanel({
   onUserUpdated,
   onToast,
 }: SecuritySettingsPanelProps) {
+  const { t } = useTranslation(['security', 'common']);
   const [setupData, setSetupData] = useState<TotpSetupResponse | null>(null);
   const [confirmCode, setConfirmCode] = useState('');
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null);
@@ -36,9 +39,9 @@ export function SecuritySettingsPanel({
     try {
       await navigator.clipboard.writeText(text);
       burstSparkles(evt, softGlow);
-      onToast(`✦ 已复制${label}`);
+      onToast(t('security:copy.toastCopied', { label }));
     } catch {
-      onToast(`复制失败，请手动选中复制${label}`);
+      onToast(t('security:copy.toastCopyFailed', { label }));
     }
   };
 
@@ -64,7 +67,7 @@ export function SecuritySettingsPanel({
       setConfirmCode('');
       burstSparkles(evt, softGlow);
     } catch (err) {
-      setTfaError(err instanceof ApiError ? err.message : '初始化 2FA 失败');
+      setTfaError(getErrorMessage(err, 'security:twoFa.errSetupFailed'));
     } finally {
       setTfaLoading(false);
     }
@@ -82,9 +85,9 @@ export function SecuritySettingsPanel({
       setConfirmCode('');
       onUserUpdated({ ...user, totpEnabled: true });
       burstSparkles(null, softGlow);
-      onToast('✦ 2FA 已成功开启，请保存 8 组备用恢复码');
+      onToast(t('security:twoFa.toastEnabled'));
     } catch (err) {
-      setTfaError(err instanceof ApiError ? err.message : '验证码校验失败');
+      setTfaError(getErrorMessage(err, 'security:twoFa.errConfirmFailed'));
     } finally {
       setTfaLoading(false);
     }
@@ -110,17 +113,16 @@ export function SecuritySettingsPanel({
         const data = await authApi.setup2fa();
         setSetupData(data);
         setConfirmCode('');
-        onToast('已解绑旧 2FA，请扫描新二维码或复制新密钥完成重设');
+        onToast(t('security:twoFa.toastResetReady'));
       } else {
-        onToast('已关闭双因素认证（2FA）');
+        onToast(t('security:twoFa.toastDisabled'));
       }
     } catch (err) {
       setTfaError(
-        err instanceof ApiError
-          ? err.message
-          : tfaAction === 'reset'
-            ? '重设 2FA 失败'
-            : '关闭 2FA 失败',
+        getErrorMessage(
+          err,
+          tfaAction === 'reset' ? 'security:twoFa.errResetFailed' : 'security:twoFa.errDisableFailed',
+        ),
       );
     } finally {
       setTfaLoading(false);
@@ -131,11 +133,11 @@ export function SecuritySettingsPanel({
     e.preventDefault();
     setPwdError(null);
     if (newPassword.length < 8) {
-      setPwdError('新密码长度至少为 8 位');
+      setPwdError(t('security:password.errMin'));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setPwdError('两次输入的新密码不一致');
+      setPwdError(t('security:password.errMismatch'));
       return;
     }
 
@@ -147,9 +149,9 @@ export function SecuritySettingsPanel({
       setConfirmPassword('');
       onUserUpdated(res.user);
       burstSparkles(null, softGlow);
-      onToast('✦ 密码已更新，其他设备会话已自动注销');
+      onToast(t('security:password.toastUpdated'));
     } catch (err) {
-      setPwdError(err instanceof ApiError ? err.message : '修改密码失败');
+      setPwdError(getErrorMessage(err, 'security:password.errFailed'));
     } finally {
       setPwdLoading(false);
     }
@@ -167,7 +169,7 @@ export function SecuritySettingsPanel({
         >
           <div>
             <div className="text-sm font-bold flex items-center gap-2">
-              双因素动态验证码（2FA）
+              {t('security:twoFa.title')}
               <span
                 className="text-[10px] px-2 py-0.5 rounded-full font-semibold"
                 style={{
@@ -177,11 +179,11 @@ export function SecuritySettingsPanel({
                   color: user.totpEnabled ? '#10b981' : 'var(--text-muted)',
                 }}
               >
-                {user.totpEnabled ? '已开启' : '未开启'}
+                {user.totpEnabled ? t('common:status.enabled') : t('common:status.disabled')}
               </span>
             </div>
             <div className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              非强制，按需自主开启或重设（兼容 Google / Microsoft Authenticator）
+              {t('security:twoFa.subtitle')}
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -198,7 +200,7 @@ export function SecuritySettingsPanel({
                 className="px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
                 style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
               >
-                重设 2FA
+                {t('security:twoFa.resetButton')}
               </button>
             )}
             <button
@@ -234,19 +236,19 @@ export function SecuritySettingsPanel({
               style={{ background: 'var(--callout-bg)', border: '1px solid var(--callout-border)' }}
             >
               <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                第 1 步：在密码器中添加 AirNote 密钥
+                {t('security:twoFa.step1Title')}
               </div>
 
               {/* Desktop QR prominent */}
               <div className="hidden md:flex items-center gap-4">
                 <img
                   src={setupData.qrCodeDataUrl}
-                  alt="AirNote 2FA 二维码"
+                  alt={t('security:twoFa.qrAlt')}
                   className="w-36 h-36 rounded-2xl p-1.5 bg-white shrink-0 shadow-sm"
                 />
                 <div className="space-y-2.5 flex-1 min-w-0 text-left">
                   <p className="text-xs leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
-                    使用 Google Authenticator 或 Microsoft Authenticator 扫描左侧二维码，或手动复制下方 Base32 密钥：
+                    {t('security:twoFa.desktopGuide')}
                   </p>
                   <div
                     className="p-2.5 rounded-xl font-mono-num text-[11px] font-bold break-all"
@@ -256,11 +258,11 @@ export function SecuritySettingsPanel({
                   </div>
                   <button
                     type="button"
-                    onClick={(e) => copyText(setupData.secret, ' Base32 密钥', e)}
+                    onClick={(e) => copyText(setupData.secret, t('security:copy.secretLabel'), e)}
                     className="px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
                     style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                   >
-                    一键复制密钥
+                    {t('security:twoFa.copySecretDesktop')}
                   </button>
                 </div>
               </div>
@@ -274,11 +276,11 @@ export function SecuritySettingsPanel({
                   <span className="break-all">{setupData.secretFormatted}</span>
                   <button
                     type="button"
-                    onClick={(e) => copyText(setupData.secret, ' Base32 密钥', e)}
+                    onClick={(e) => copyText(setupData.secret, t('security:copy.secretLabel'), e)}
                     className="px-2.5 py-1.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer"
                     style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                   >
-                    复制密钥
+                    {t('security:twoFa.copySecretMobile')}
                   </button>
                 </div>
                 <a
@@ -286,16 +288,16 @@ export function SecuritySettingsPanel({
                   className="block w-full text-center py-2.5 rounded-2xl text-xs font-bold"
                   style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                 >
-                  直接唤起本机密码器 App（otpauth://）
+                  {t('security:twoFa.openAuthenticator')}
                 </a>
                 <details className="text-xs" style={{ color: 'var(--text-secondary)' }}>
                   <summary className="cursor-pointer select-none font-medium">
-                    使用另一台设备扫码？展开二维码
+                    {t('security:twoFa.showQrSummary')}
                   </summary>
                   <div className="pt-3 flex justify-center">
                     <img
                       src={setupData.qrCodeDataUrl}
-                      alt="AirNote 2FA 二维码"
+                      alt={t('security:twoFa.qrAlt')}
                       className="w-40 h-40 rounded-2xl p-1.5 bg-white shadow-sm"
                     />
                   </div>
@@ -304,7 +306,7 @@ export function SecuritySettingsPanel({
 
               <form onSubmit={handleConfirm2fa} className="space-y-2 pt-2" style={{ borderTop: '1px solid var(--border-soft)' }}>
                 <div className="text-xs font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  第 2 步：输入密码器显示的 6 位实时验证码确认生效
+                  {t('security:twoFa.step2Title')}
                 </div>
                 <div className="flex gap-2">
                   <input
@@ -314,7 +316,7 @@ export function SecuritySettingsPanel({
                     required
                     value={confirmCode}
                     onChange={(e) => setConfirmCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    placeholder="输入 6 位动态码"
+                    placeholder={t('security:twoFa.codePlaceholder')}
                     className="font-mono-num flex-1 px-3.5 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none tracking-[0.2em]"
                     style={{
                       background: 'var(--glass-input)',
@@ -327,7 +329,7 @@ export function SecuritySettingsPanel({
                     disabled={tfaLoading || confirmCode.length !== 6}
                     className="btn-crystal px-5 rounded-2xl text-xs font-bold cursor-pointer shrink-0"
                   >
-                    {tfaLoading ? '校验中...' : '确认开启'}
+                    {tfaLoading ? t('security:twoFa.verifying') : t('security:twoFa.confirmEnable')}
                   </button>
                 </div>
               </form>
@@ -346,19 +348,19 @@ export function SecuritySettingsPanel({
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <div className="text-xs font-extrabold text-emerald-500">
-                    ✦ 8 组一次性备用恢复码（仅展示这一次）
+                    {t('security:twoFa.recoveryTitle')}
                   </div>
                   <div className="text-[11px] mt-0.5" style={{ color: 'var(--text-secondary)' }}>
-                    手机遗失时可用其中任意一组登录，请妥善离线保存。
+                    {t('security:twoFa.recoverySubtitle')}
                   </div>
                 </div>
                 <button
                   type="button"
-                  onClick={(e) => copyText(recoveryCodes.join('\n'), '全部恢复码', e)}
+                  onClick={(e) => copyText(recoveryCodes.join('\n'), t('security:copy.recoveryCodesLabel'), e)}
                   className="px-3 py-1.5 rounded-xl text-xs font-bold shrink-0 cursor-pointer"
                   style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                 >
-                  复制全部
+                  {t('security:twoFa.copyAllRecovery')}
                 </button>
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -394,7 +396,9 @@ export function SecuritySettingsPanel({
                   className="text-xs font-bold"
                   style={{ color: tfaAction === 'reset' ? 'var(--brand)' : '#f43f5e' }}
                 >
-                  {tfaAction === 'reset' ? '重设 2FA 安全确认' : '关闭 2FA 安全确认'}
+                  {tfaAction === 'reset'
+                    ? t('security:twoFa.resetConfirmTitle')
+                    : t('security:twoFa.disableConfirmTitle')}
                 </span>
                 <button
                   type="button"
@@ -405,7 +409,7 @@ export function SecuritySettingsPanel({
                   className="text-[11px] font-semibold cursor-pointer"
                   style={{ color: 'var(--brand)' }}
                 >
-                  {disableMode === 'password' ? '改用 6 位动态码验证' : '改用登录密码验证'}
+                  {disableMode === 'password' ? t('security:twoFa.useTotp') : t('security:twoFa.usePassword')}
                 </button>
               </div>
               <div className="flex gap-2">
@@ -422,7 +426,11 @@ export function SecuritySettingsPanel({
                         : e.target.value,
                     )
                   }
-                  placeholder={disableMode === 'password' ? '请输入当前登录密码' : '请输入 6 位动态码'}
+                  placeholder={
+                    disableMode === 'password'
+                      ? t('security:twoFa.passwordPlaceholder')
+                      : t('security:twoFa.totpPlaceholder')
+                  }
                   className="flex-1 px-3.5 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none"
                   style={{
                     background: 'var(--glass-input)',
@@ -437,7 +445,11 @@ export function SecuritySettingsPanel({
                     tfaAction === 'reset' ? 'btn-crystal' : 'bg-rose-500 hover:bg-rose-600'
                   }`}
                 >
-                  {tfaLoading ? '处理中...' : tfaAction === 'reset' ? '验证并重设' : '确认关闭'}
+                  {tfaLoading
+                    ? t('common:actions.processing')
+                    : tfaAction === 'reset'
+                      ? t('security:twoFa.submitReset')
+                      : t('security:twoFa.submitDisable')}
                 </button>
               </div>
             </form>
@@ -447,9 +459,9 @@ export function SecuritySettingsPanel({
         {/* Change Password Section */}
         <section className="pt-4 space-y-3" style={{ borderTop: '1px solid var(--border-soft)' }}>
           <div>
-            <h4 className="text-sm font-bold">修改登录密码</h4>
+            <h4 className="text-sm font-bold">{t('security:password.title')}</h4>
             <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              修改成功后会自动吊销其他设备的登录会话。
+              {t('security:password.subtitle')}
             </p>
           </div>
 
@@ -472,7 +484,7 @@ export function SecuritySettingsPanel({
               required
               value={currentPassword}
               onChange={(e) => setCurrentPassword(e.target.value)}
-              placeholder="当前密码"
+              placeholder={t('security:password.currentPlaceholder')}
               className="w-full px-3.5 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none"
               style={{
                 background: 'var(--glass-input)',
@@ -487,7 +499,7 @@ export function SecuritySettingsPanel({
                 minLength={8}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="新密码（至少 8 位）"
+                placeholder={t('security:password.newPlaceholder')}
                 className="w-full px-3.5 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none"
                 style={{
                   background: 'var(--glass-input)',
@@ -501,7 +513,7 @@ export function SecuritySettingsPanel({
                 minLength={8}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="再次确认新密码"
+                placeholder={t('security:password.confirmPlaceholder')}
                 className="w-full px-3.5 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none"
                 style={{
                   background: 'var(--glass-input)',
@@ -517,7 +529,7 @@ export function SecuritySettingsPanel({
                 className="px-4 py-2 rounded-2xl text-xs font-bold cursor-pointer"
                 style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
               >
-                {pwdLoading ? '保存中...' : '更新密码'}
+                {pwdLoading ? t('common:actions.saving') : t('security:password.submit')}
               </button>
             </div>
           </form>

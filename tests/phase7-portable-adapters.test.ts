@@ -95,18 +95,28 @@ describe('Phase 7 — Portable runtime adapters (Node side)', () => {
         `INSERT INTO users (id, username, display_name, password_hash, role, status, created_at)
          VALUES ('u1', 'old', 'Old', 'h', 'admin', 'active', 1)`,
       ).run();
-      expect(runSchemaMigrations(db)).toBe(1);
-      expect(db.prepare('SELECT username FROM users').get()).toEqual({ username: 'old' });
+      const latest = Math.max(...MIGRATIONS.map((m) => m.version));
+      expect(runSchemaMigrations(db)).toBe(latest);
+      expect(db.prepare('SELECT username, locale FROM users').get()).toEqual({
+        username: 'old',
+        locale: null,
+      });
       db.close();
     });
 
     it('applies new migrations in order and refuses to run on a newer schema', () => {
       const db = initDatabase(':memory:');
+      const latest = Math.max(...MIGRATIONS.map((m) => m.version));
+      const nextVersion = latest + 1;
       const extra = [
         ...MIGRATIONS,
-        { version: 2, name: 'add demo column', up: (d: NodeSqliteDb) => d.exec('ALTER TABLE users ADD COLUMN demo TEXT') },
+        {
+          version: nextVersion,
+          name: 'add demo column',
+          up: (d: NodeSqliteDb) => d.exec('ALTER TABLE users ADD COLUMN demo TEXT'),
+        },
       ];
-      expect(runSchemaMigrations(db, extra as typeof MIGRATIONS)).toBe(2);
+      expect(runSchemaMigrations(db, extra as typeof MIGRATIONS)).toBe(nextVersion);
       expect(() => runSchemaMigrations(db, MIGRATIONS)).toThrow(/高于当前程序支持的版本/);
       db.close();
     });

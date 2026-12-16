@@ -5,6 +5,7 @@ import {
   adminImportOverwriteFieldsSchema,
   adminUpdateStatusSchema,
   auditLogsQuerySchema,
+  validationErrorDetails,
 } from '../../shared/validators.js';
 import { buildStoragePath, storagePathOwner } from '../adapters/storage/types.js';
 import { type AppDeps, type AppEnv, type UserRow, jsonError, mapUserRow } from '../context.js';
@@ -20,6 +21,7 @@ import {
 } from '../security/backup-volumes.js';
 import {
   type AirNoteArchivePayload,
+  BackupArchiveError,
   decodeAirNoteArchive,
   encodeAirNoteArchive,
 } from '../security/backup-archive.js';
@@ -52,7 +54,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
   router.get('/users', async (c) => {
     const rows = deps.db
       .prepare(
-        `SELECT id, username, display_name, password_hash, role, status,
+        `SELECT id, username, display_name, password_hash, role, status, locale,
                 totp_secret_enc, totp_enabled, totp_last_step, must_change_password,
                 created_at, last_login_at
          FROM users
@@ -74,16 +76,19 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '用户信息格式不正确',
+        'Invalid user payload',
+        validationErrorDetails(parsed.error),
       );
     }
 
-    const { username, displayName, role } = parsed.data;
+    const { username, displayName, role, locale } = parsed.data;
+    const savedLocale = locale ?? null;
+    const seedLocale = locale ?? 'zh-CN';
     const existing = deps.db
       .prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)')
       .get(username);
     if (existing) {
-      return jsonError(c, 409, 'USERNAME_EXISTS', '该登录账号已存在');
+      return jsonError(c, 409, 'USERNAME_EXISTS', 'Username already exists');
     }
 
     const temporaryPassword = generateTemporaryPassword(16);
@@ -95,13 +100,13 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       deps.db
         .prepare(
           `INSERT INTO users (
-             id, username, display_name, password_hash, role, status,
+             id, username, display_name, password_hash, role, status, locale,
              totp_enabled, must_change_password, created_at
-           ) VALUES (?, ?, ?, ?, ?, 'active', 0, 1, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, 'active', ?, 0, 1, ?)`,
         )
-        .run(id, username, displayName, passwordHash, role, now);
+        .run(id, username, displayName, passwordHash, role, savedLocale, now);
 
-      seedWelcomeWorkspaceForUser(deps.db, id, role, now);
+      seedWelcomeWorkspaceForUser(deps.db, id, role, now, seedLocale);
     });
 
     const admin = c.get('user');
@@ -128,19 +133,21 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
     const body = await c.req.json().catch(() => null);
     const parsed = adminUpdateStatusSchema.safeParse(body);
     if (!parsed.success) {
-      return jsonError(c, 400, 'VALIDATION_ERROR', '无效的账号状态');
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid account status', {
+        reason: 'invalid_status',
+      });
     }
 
     const admin = c.get('user');
     if (targetId === admin.id && parsed.data.status === 'disabled') {
-      return jsonError(c, 400, 'CANNOT_DISABLE_SELF', '不能停用当前登录的管理员自身账号');
+      return jsonError(c, 400, 'CANNOT_DISABLE_SELF', 'Cannot disable your own administrator account');
     }
 
     const target = deps.db
       .prepare('SELECT * FROM users WHERE id = ?')
       .get(targetId) as unknown as UserRow | undefined;
     if (!target) {
-      return jsonError(c, 404, 'USER_NOT_FOUND', '目标成员不存在');
+      return jsonError(c, 404, 'USER_NOT_FOUND', 'User not found');
     }
 
     deps.db.transaction(() => {
@@ -176,7 +183,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       .prepare('SELECT * FROM users WHERE id = ?')
       .get(targetId) as unknown as UserRow | undefined;
     if (!target) {
-      return jsonError(c, 404, 'USER_NOT_FOUND', '目标成员不存在');
+      return jsonError(c, 404, 'USER_NOT_FOUND', 'User not found');
     }
 
     const temporaryPassword = generateTemporaryPassword(16);
@@ -210,7 +217,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       .prepare('SELECT * FROM users WHERE id = ?')
       .get(targetId) as unknown as UserRow | undefined;
     if (!target) {
-      return jsonError(c, 404, 'USER_NOT_FOUND', '目标成员不存在');
+      return jsonError(c, 404, 'USER_NOT_FOUND', 'User not found');
     }
 
     deps.db.transaction(() => {
@@ -242,14 +249,14 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
     const targetId = c.req.param('id');
     const admin = c.get('user');
     if (targetId === admin.id) {
-      return jsonError(c, 400, 'CANNOT_DELETE_SELF', '不能删除当前登录的管理员自身账号');
+      return jsonError(c, 400, 'CANNOT_DELETE_SELF', 'Cannot delete your own administrator account');
     }
 
     const target = deps.db
       .prepare('SELECT * FROM users WHERE id = ?')
       .get(targetId) as unknown as UserRow | undefined;
     if (!target) {
-      return jsonError(c, 404, 'USER_NOT_FOUND', '目标成员不存在');
+      return jsonError(c, 404, 'USER_NOT_FOUND', 'User not found');
     }
 
     deps.db.transaction(() => {
@@ -295,6 +302,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
         password_hash: u.password_hash,
         role: u.role,
         status: u.status,
+        locale: u.locale ?? null,
         totp_secret_plain: totpSecretPlain,
         totp_enabled: u.totp_enabled,
         totp_last_step: u.totp_last_step,
@@ -371,13 +379,16 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
           c,
           409,
           BACKUP_VOLUMES_REQUIRED,
-          `附件总量约 ${(totalAttachmentBytes / 1024 / 1024).toFixed(1)} MB，超过单个备份包上限，将分为 ${total} 卷导出`,
+          `Attachments (${(totalAttachmentBytes / 1024 / 1024).toFixed(1)} MB) exceed the single-archive limit; export requires ${total} volumes`,
           { totalVolumes: total, totalAttachmentBytes, volumeLimitBytes: volumeLimit },
         );
       }
       const index = Number(volumeParam);
       if (!Number.isInteger(index) || index < 1 || index > total) {
-        return jsonError(c, 400, 'VALIDATION_ERROR', `分卷序号无效（共 ${total} 卷）`);
+        return jsonError(c, 400, 'VALIDATION_ERROR', `Invalid volume index (total: ${total})`, {
+          reason: 'invalid_volume_index',
+          params: { total },
+        });
       }
       if (index === 1) {
         volume = { index, total, kind: 'data', setId };
@@ -447,22 +458,30 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
     const admin = c.get('user');
     const form = await c.req.formData().catch(() => null);
     if (!form) {
-      return jsonError(c, 400, 'VALIDATION_ERROR', '请使用表单上传 AirNote 专用备份文件');
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Expected multipart/form-data backup upload', {
+        reason: 'multipart_required',
+      });
     }
 
     const fileEntry = form.get('file');
     if (!(fileEntry instanceof File)) {
-      return jsonError(c, 400, 'VALIDATION_ERROR', '请选择要导入的 .airnote 文件');
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Missing .airnote backup file', {
+        reason: 'backup_file_required',
+      });
     }
 
     const modeRaw = String(form.get('mode') ?? 'merge');
     if (modeRaw !== 'merge' && modeRaw !== 'overwrite') {
-      return jsonError(c, 400, 'VALIDATION_ERROR', '无效的导入模式');
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid import mode', {
+        reason: 'invalid_import_mode',
+      });
     }
 
     const MAX_BACKUP_BYTES = 200 * 1024 * 1024;
     if (fileEntry.size <= 0 || fileEntry.size > MAX_BACKUP_BYTES) {
-      return jsonError(c, 400, 'VALIDATION_ERROR', '备份文件大小无效或超过 200MB 限制');
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Backup file is empty or exceeds 200 MB limit', {
+        reason: 'backup_file_size_invalid',
+      });
     }
 
     const rawBuf = Buffer.from(await fileEntry.arrayBuffer());
@@ -474,7 +493,8 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'INVALID_BACKUP_FILE',
-        err instanceof Error ? err.message : '备份文件解析失败',
+        err instanceof Error ? err.message : 'Failed to parse backup archive',
+        err instanceof BackupArchiveError ? { reason: err.reason } : undefined,
       );
     }
 
@@ -535,7 +555,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
           c,
           403,
           'ADMIN_2FA_REQUIRED',
-          '覆盖导入属于高危初始化操作，请先在「设置 → 密码与 2FA」中开启双因素认证 (2FA)',
+          'Overwrite import requires administrator 2FA to be enabled',
         );
       }
 
@@ -551,7 +571,8 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
           c,
           400,
           'VALIDATION_ERROR',
-          parsedFields.error.issues[0]?.message || '请完整填写 2FA 验证码及新管理员信息',
+          'Invalid overwrite import payload',
+          validationErrorDetails(parsedFields.error),
         );
       }
 
@@ -575,7 +596,9 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
             targetInfo: 'overwrite_import_recovery_code',
             ipAddress: c.get('clientIp'),
           });
-          return jsonError(c, 401, 'INVALID_2FA_CODE', '备用恢复码无效或已被使用');
+          return jsonError(c, 401, 'INVALID_2FA_CODE', 'Invalid or already used recovery code', {
+            reason: 'recovery_code',
+          });
         }
         deps.db.prepare('UPDATE recovery_codes SET used_at = ? WHERE id = ?').run(Date.now(), matchedId);
       } else {
@@ -598,8 +621,9 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
             401,
             verify.replayed ? 'TOTP_REPLAYED' : 'INVALID_2FA_CODE',
             verify.replayed
-              ? '该动态验证码已使用，请等待下一组 6 位验证码'
-              : '6 位动态验证码不正确，请重试',
+              ? 'Verification code has already been used'
+              : 'Invalid 6-digit verification code',
+            verify.replayed ? undefined : { reason: 'totp' },
           );
         }
         if (verify.step !== undefined) {
@@ -625,10 +649,10 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
 
         const insertUser = deps.db.prepare(
           `INSERT INTO users (
-             id, username, display_name, password_hash, role, status,
+             id, username, display_name, password_hash, role, status, locale,
              totp_secret_enc, totp_enabled, totp_last_step, must_change_password,
              created_at, last_login_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
 
         for (const u of archive.tables.users) {
@@ -643,6 +667,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
             u.password_hash,
             u.role,
             u.status,
+            u.locale ?? null,
             totpSecretEnc,
             totpEnabled,
             u.totp_last_step ?? null,
@@ -786,6 +811,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
             newAdminPasswordHash,
             'admin',
             'active',
+            admin.locale ?? null,
             null,
             0,
             null,
@@ -848,10 +874,10 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
     deps.db.transaction(() => {
       const insertUser = deps.db.prepare(
         `INSERT OR IGNORE INTO users (
-           id, username, display_name, password_hash, role, status,
+           id, username, display_name, password_hash, role, status, locale,
            totp_secret_enc, totp_enabled, totp_last_step, must_change_password,
            created_at, last_login_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       );
 
       for (const u of archive.tables.users) {
@@ -879,6 +905,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
           u.password_hash,
           u.role,
           u.status,
+          u.locale ?? null,
           totpSecretEnc,
           totpSecretEnc ? u.totp_enabled : 0,
           u.totp_last_step ?? null,
@@ -1056,7 +1083,9 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       action: c.req.query('action') || undefined,
     });
     if (!parsed.success) {
-      return jsonError(c, 400, 'VALIDATION_ERROR', '分页参数不正确');
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid pagination parameters', {
+        reason: 'invalid_pagination',
+      });
     }
 
     const { page, pageSize, action } = parsed.data;

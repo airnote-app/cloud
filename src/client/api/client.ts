@@ -1,3 +1,4 @@
+import type { Locale } from '@shared/locales';
 import type {
   AdminCreateUserResponse,
   AdminImportDataResponse,
@@ -78,7 +79,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(
       res.status,
       errPayload?.code || 'HTTP_ERROR',
-      errPayload?.message || `请求失败 (${res.status})`,
+      errPayload?.message || `Request failed (${res.status})`,
       errPayload?.details,
     );
   }
@@ -97,10 +98,19 @@ export const authApi = {
     return request('/api/auth/me');
   },
 
+  updateMe(patch: { locale: Locale | null }): Promise<{ user: AuthUser }> {
+    return request('/api/auth/me', {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  },
+
   setupAdmin(input: {
     username: string;
     displayName: string;
     password: string;
+    locale?: Locale | null;
+    welcomeLocale?: Locale;
   }): Promise<{ status: 'authenticated'; user: AuthUser }> {
     return request('/api/auth/setup', {
       method: 'POST',
@@ -165,6 +175,7 @@ export const adminApi = {
     username: string;
     displayName: string;
     role: UserRole;
+    locale?: Locale | null;
   }): Promise<AdminCreateUserResponse> {
     return request('/api/admin/users', {
       method: 'POST',
@@ -215,7 +226,7 @@ export const adminApi = {
       throw new ApiError(
         res.status,
         data?.error?.code || 'EXPORT_ERROR',
-        data?.error?.message || `导出失败 (${res.status})`,
+        data?.error?.message || `Export failed (${res.status})`,
         data?.error?.details,
       );
     }
@@ -261,7 +272,7 @@ export const adminApi = {
       throw new ApiError(
         res.status,
         errPayload?.code || 'IMPORT_ERROR',
-        errPayload?.message || `导入失败 (${res.status})`,
+        errPayload?.message || `Import failed (${res.status})`,
         errPayload?.details,
       );
     }
@@ -288,6 +299,7 @@ export const notesApi = {
     icon?: string;
     color?: string;
     createDefaultSection?: boolean;
+    defaultSectionName?: string;
   }): Promise<{ notebook: NotebookItem; defaultSection?: SectionItem }> {
     return request('/api/notebooks', {
       method: 'POST',
@@ -461,7 +473,8 @@ export const attachmentsApi = {
       throw new ApiError(
         res.status,
         errPayload?.code || 'UPLOAD_ERROR',
-        errPayload?.message || `上传失败 (${res.status})`,
+        errPayload?.message || `Upload failed (${res.status})`,
+        errPayload?.details,
       );
     }
     return data as { attachment: AttachmentItem };

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { formatRelativeTime } from '@client/i18n/format';
 import {
   type AppNotificationItem,
   type NotificationCategory,
@@ -9,21 +11,21 @@ import {
   runNotificationAction,
   useNotifications,
 } from '@client/stores/notifications';
-import { formatRelativeTime } from '@client/stores/useWorkspace';
 
 interface NotificationBellProps {
   variant?: 'desktop' | 'mobile';
 }
 
-const CATEGORY_META: Record<NotificationCategory, { label: string; icon: string }> = {
-  system: { label: '系统', icon: '⚡' },
-  download: { label: '下载', icon: '⬇' },
-  sync: { label: '同步', icon: '☁' },
-  attachment: { label: '附件', icon: '📎' },
-  backup: { label: '备份', icon: '🛡' },
+const CATEGORY_ICON: Record<NotificationCategory, string> = {
+  system: '⚡',
+  download: '⬇',
+  sync: '☁',
+  attachment: '📎',
+  backup: '🛡',
 };
 
 export function NotificationBell({ variant = 'desktop' }: NotificationBellProps) {
+  const { t } = useTranslation('notifications');
   const { items, unreadCount } = useNotifications();
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -110,8 +112,8 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
         onClick={handleToggle}
         className={buttonClass}
         style={buttonStyle}
-        title={unreadCount > 0 ? `通知中心（${unreadCount} 条关键未读）` : '通知中心'}
-        aria-label="通知中心"
+        title={unreadCount > 0 ? t('bell.titleWithUnread', { count: unreadCount }) : t('bell.title')}
+        aria-label={t('bell.title')}
         aria-expanded={open}
       >
         <svg
@@ -131,7 +133,7 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
         {unreadCount > 0 && (
           <span
             className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold leading-4 text-center shadow-sm pointer-events-none"
-            aria-label={`${unreadCount} 条未读`}
+            aria-label={t('bell.unreadBadge', { count: unreadCount })}
           >
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
@@ -142,7 +144,7 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
         <div
           className="absolute right-0 top-full mt-2 w-[340px] max-w-[calc(100vw-24px)] crystal-popover rounded-2xl overflow-hidden z-50 animate-crystal"
           role="dialog"
-          aria-label="通知中心"
+          aria-label={t('bell.title')}
         >
           {/* Header */}
           <div
@@ -151,11 +153,11 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
           >
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-xs font-bold" style={{ color: 'var(--text-primary)' }}>
-                通知中心
+                {t('bell.title')}
               </span>
               {unreadCount > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500/15 text-rose-500">
-                  {unreadCount} 条未读
+                  {t('bell.unreadBadge', { count: unreadCount })}
                 </span>
               )}
             </div>
@@ -170,7 +172,7 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
                   className="text-[11px] font-semibold cursor-pointer hover:underline"
                   style={{ color: 'var(--brand)' }}
                 >
-                  全部已读
+                  {t('bell.markAllRead')}
                 </button>
               )}
               {items.length > 0 && (
@@ -183,7 +185,7 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
                   className="text-[11px] font-medium cursor-pointer hover:underline"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  清空
+                  {t('bell.clearAll')}
                 </button>
               )}
             </div>
@@ -195,15 +197,22 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
               <div className="px-5 py-9 text-center space-y-1.5">
                 <div className="text-xl opacity-50">🔔</div>
                 <div className="text-xs font-semibold" style={{ color: 'var(--text-secondary)' }}>
-                  暂无通知记录
+                  {t('bell.emptyTitle')}
                 </div>
                 <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
-                  仅关键异常或系统提醒会触发桌面角标
+                  {t('bell.emptySubtitle')}
                 </div>
               </div>
             ) : (
               items.map((item) => {
-                const cat = CATEGORY_META[item.category];
+                const catIcon = CATEGORY_ICON[item.category];
+                const catLabel = t(`categories.${item.category}`);
+                const renderedTitle = item.titleKey
+                  ? String(t(item.titleKey as never, (item.titleParams ?? {}) as never))
+                  : item.title;
+                const renderedBody = item.bodyKey
+                  ? String(t(item.bodyKey as never, (item.bodyParams ?? {}) as never))
+                  : item.body;
                 const isCriticalUnread = !item.read && item.severity === 'critical';
                 return (
                   <div
@@ -226,7 +235,7 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
                                 : 'var(--glass-subtle)',
                         }}
                       >
-                        {cat.icon}
+                        {catIcon}
                       </span>
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2">
@@ -234,7 +243,7 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
                             {!item.read && (
                               <span
                                 className="w-1.5 h-1.5 rounded-full bg-rose-500 shrink-0"
-                                title="未读关键提醒"
+                                title={t('bell.unreadCriticalDotTitle')}
                               />
                             )}
                             <span
@@ -246,7 +255,7 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
                                     : 'var(--text-primary)',
                               }}
                             >
-                              {item.title}
+                              {renderedTitle}
                             </span>
                           </div>
                           <span
@@ -257,12 +266,12 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
                           </span>
                         </div>
 
-                        {item.body && (
+                        {renderedBody && (
                           <div
                             className="mt-0.5 text-[11px] leading-relaxed break-words"
                             style={{ color: 'var(--text-secondary)' }}
                           >
-                            {item.body}
+                            {renderedBody}
                           </div>
                         )}
 
@@ -274,8 +283,8 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
                               color: 'var(--text-muted)',
                             }}
                           >
-                            {cat.label}
-                            {item.severity === 'critical' ? ' · 关键' : ''}
+                            {catLabel}
+                            {item.severity === 'critical' ? t('bell.criticalTag') : ''}
                           </span>
 
                           {item.action && (
@@ -288,7 +297,9 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
                               className="text-[11px] font-semibold cursor-pointer hover:underline"
                               style={{ color: 'var(--brand)' }}
                             >
-                              {item.action.label}
+                              {item.action.labelKey
+                                ? String(t(item.action.labelKey as never))
+                                : item.action.label}
                             </button>
                           )}
                         </div>
@@ -309,8 +320,8 @@ export function NotificationBell({ variant = 'desktop' }: NotificationBellProps)
                 color: 'var(--text-muted)',
               }}
             >
-              <span>仅关键异常触发 Dock 角标</span>
-              <span>关闭面板自动消标</span>
+              <span>{t('bell.footerDock')}</span>
+              <span>{t('bell.footerAutoClear')}</span>
             </div>
           )}
         </div>

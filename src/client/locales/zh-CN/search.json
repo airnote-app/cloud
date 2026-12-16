@@ -1,0 +1,7 @@
+{
+  "placeholder": "全文检索 AirNote（FTS5 标题与正文）...",
+  "searching": "正在检索...",
+  "empty": "未找到匹配笔记",
+  "footerEngine": "FTS5 私有隔离全文检索",
+  "footerShortcuts": "↑↓ 选择 · Enter 打开 · Esc 关闭"
+}

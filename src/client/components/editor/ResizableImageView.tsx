@@ -6,15 +6,20 @@ import {
   useState,
 } from 'react';
 import { type NodeViewProps, NodeViewWrapper } from '@tiptap/react';
+import { useTranslation } from 'react-i18next';
 import { normalizeImageWidth } from '@client/components/editor/extensions/resizable-image';
 
 const MIN_IMAGE_WIDTH = 80;
 
-const WIDTH_PRESETS: Array<{ label: string; ratio: number | null; title: string }> = [
-  { label: '25%', ratio: 0.25, title: '缩放为编辑器宽度的 25%' },
-  { label: '50%', ratio: 0.5, title: '缩放为编辑器宽度的 50%' },
-  { label: '75%', ratio: 0.75, title: '缩放为编辑器宽度的 75%' },
-  { label: '100%', ratio: null, title: '恢复默认宽度（原始 / 100%）' },
+const WIDTH_PRESETS: Array<{
+  label: string;
+  ratio: number | null;
+  titleKey: 'image.preset25' | 'image.preset50' | 'image.preset75' | 'image.preset100';
+}> = [
+  { label: '25%', ratio: 0.25, titleKey: 'image.preset25' },
+  { label: '50%', ratio: 0.5, titleKey: 'image.preset50' },
+  { label: '75%', ratio: 0.75, titleKey: 'image.preset75' },
+  { label: '100%', ratio: null, titleKey: 'image.preset100' },
 ];
 
 type ResizeHandleType = 'right' | 'bottom-right';
@@ -25,6 +30,7 @@ export function ResizableImageView({
   selected,
   editor,
 }: NodeViewProps) {
+  const { t } = useTranslation('editor');
   const frameRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const cleanupDragRef = useRef<(() => void) | null>(null);
@@ -216,8 +222,8 @@ export function ResizableImageView({
             <div
               role="separator"
               aria-orientation="vertical"
-              aria-label="拖拽调整图片宽度（双击恢复默认宽度）"
-              title="拖拽调整宽度，双击恢复默认"
+              aria-label={t('image.handleRightAria')}
+              title={t('image.handleRightTitle')}
               data-resize-handle="right"
               className="airnote-image-handle airnote-image-handle-right"
               onMouseDown={(e) => {
@@ -235,8 +241,8 @@ export function ResizableImageView({
             {/* 右下角圆点拖拽手柄 */}
             <div
               role="presentation"
-              aria-label="拖拽右下角缩放图片（双击恢复默认宽度）"
-              title="拖拽缩放图片，双击恢复默认"
+              aria-label={t('image.handleCornerAria')}
+              title={t('image.handleCornerTitle')}
               data-resize-handle="bottom-right"
               className="airnote-image-handle airnote-image-handle-corner"
               onMouseDown={(e) => {
@@ -275,7 +281,7 @@ export function ResizableImageView({
                     <button
                       key={preset.label}
                       type="button"
-                      title={preset.title}
+                      title={t(preset.titleKey)}
                       onClick={() => handleApplyPreset(preset.ratio)}
                       className="airnote-image-toolbar-btn font-mono-num"
                       style={{

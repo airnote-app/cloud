@@ -1,3 +1,5 @@
+import type { Locale } from './locales.js';
+
 export type UserRole = 'admin' | 'user';
 export type UserStatus = 'active' | 'disabled';
 
@@ -31,6 +33,7 @@ export interface AuthUser {
   displayName: string;
   role: UserRole;
   status: UserStatus;
+  locale: Locale | null;
   totpEnabled: boolean;
   mustChangePassword: boolean;
   createdAt: number;
@@ -70,6 +73,7 @@ export interface AdminUserItem {
   displayName: string;
   role: UserRole;
   status: UserStatus;
+  locale: Locale | null;
   totpEnabled: boolean;
   mustChangePassword: boolean;
   createdAt: number;

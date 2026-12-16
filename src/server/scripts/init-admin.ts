@@ -1,5 +1,6 @@
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
+import { DEFAULT_LOCALE, normalizeLocale, SUPPORTED_LOCALES } from '../../shared/locales.js';
 import { passwordSchema, usernameSchema } from '../../shared/validators.js';
 import { loadConfig } from '../config.js';
 import { initDatabase } from '../db/client.js';
@@ -8,6 +9,19 @@ import { writeAuditLog } from '../security/audit.js';
 import { generateId } from '../security/crypto.js';
 import { generateTemporaryPassword } from '../security/password.js';
 import { hashPassword } from '../security/password-argon2.js';
+
+const CLI_VALIDATION_MESSAGES: Record<string, string> = {
+  'validation.usernameMin': '账号长度至少为 2 个字符',
+  'validation.usernameMax': '账号长度不能超过 100 个字符',
+  'validation.usernameFormat': '账号仅允许字母、数字及 ._@+-',
+  'validation.passwordMin': '密码长度至少为 8 位',
+  'validation.passwordMax': '密码长度不能超过 128 位',
+};
+
+function formatCliValidationIssue(codeOrMessage: string | undefined, fallback: string): string {
+  if (!codeOrMessage) return fallback;
+  return CLI_VALIDATION_MESSAGES[codeOrMessage] ?? codeOrMessage;
+}
 
 function readArg(flag: string): string | undefined {
   const idx = process.argv.indexOf(flag);
@@ -36,6 +50,13 @@ async function main() {
     let username = readArg('--username') || process.env.AIRNOTE_ADMIN_USER;
     let displayName = readArg('--display-name') || process.env.AIRNOTE_ADMIN_NAME;
     let password = readArg('--password') || process.env.AIRNOTE_ADMIN_PASS;
+    const rawLocale = readArg('--locale') || process.env.AIRNOTE_ADMIN_LOCALE;
+    const locale = rawLocale ? normalizeLocale(rawLocale) : DEFAULT_LOCALE;
+    if (rawLocale && !locale) {
+      console.error(`✖ 无效的语言参数 --locale=${rawLocale}，支持：${SUPPORTED_LOCALES.join(', ')}`);
+      process.exitCode = 1;
+      return;
+    }
     let generatedPassword = false;
 
     if (!username || !displayName || !password) {
@@ -66,14 +87,18 @@ async function main() {
 
     const userCheck = usernameSchema.safeParse(username);
     if (!userCheck.success) {
-      console.error(`✖ 账号格式无效：${userCheck.error.issues[0]?.message}`);
+      console.error(
+        `✖ 账号格式无效：${formatCliValidationIssue(userCheck.error.issues[0]?.message, '请检查账号格式（3–64 位字母、数字、._-@）')}`,
+      );
       process.exitCode = 1;
       return;
     }
 
     const passCheck = passwordSchema.safeParse(password);
     if (!passCheck.success) {
-      console.error(`✖ 密码格式无效：${passCheck.error.issues[0]?.message}`);
+      console.error(
+        `✖ 密码格式无效：${formatCliValidationIssue(passCheck.error.issues[0]?.message, '密码长度需在 8–128 位之间')}`,
+      );
       process.exitCode = 1;
       return;
     }
@@ -91,15 +116,18 @@ async function main() {
     const passwordHash = await hashPassword(passCheck.data);
     const now = Date.now();
 
+    const savedLocale = rawLocale ? locale : null;
+    const seedLocale = locale ?? DEFAULT_LOCALE;
+
     db.transaction(() => {
       db.prepare(
         `INSERT INTO users (
-           id, username, display_name, password_hash, role, status,
+           id, username, display_name, password_hash, role, status, locale,
            totp_enabled, must_change_password, created_at
-         ) VALUES (?, ?, ?, ?, 'admin', 'active', 0, 0, ?)`,
-      ).run(id, userCheck.data, displayName.trim(), passwordHash, now);
+         ) VALUES (?, ?, ?, ?, 'admin', 'active', ?, 0, 0, ?)`,
+      ).run(id, userCheck.data, displayName.trim(), passwordHash, savedLocale, now);
 
-      seedWelcomeWorkspaceForUser(db, id, 'admin', now);
+      seedWelcomeWorkspaceForUser(db, id, 'admin', now, seedLocale);
     });
 
     writeAuditLog(db, {

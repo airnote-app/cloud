@@ -1,0 +1,46 @@
+{
+  "title": "Settings",
+  "subtitleAdmin": "Appearance · Password & 2FA · Users · Audit logs · Import / Export",
+  "subtitleUser": "Appearance · Password & 2FA security",
+  "tabs": {
+    "appearance": "Appearance",
+    "security": "Password & 2FA",
+    "users": "Users",
+    "usersCount": "Users ({{count}})",
+    "audit": "Audit logs",
+    "data": "Import / Export",
+    "about": "About"
+  },
+  "appearance": {
+    "themeTitle": "Theme",
+    "themeDesc": "Switch between crisp Light and calm Dark Liquid Crystal themes, or follow your system automatically",
+    "themeLightTitle": "Light",
+    "themeLightDesc": "Bright and airy, ideal for daytime reading and organizing",
+    "themeDarkTitle": "Dark",
+    "themeDarkDesc": "Deep and low-glare, ideal for focused nighttime writing",
+    "themeAutoTitle": "System",
+    "themeAutoDesc": "Automatically match your device appearance (currently {{mode}})",
+    "modeDark": "Dark",
+    "modeLight": "Light",
+    "glowTitle": "Glow intensity",
+    "glowDesc": "Control ambient aurora gradients, crystal border refraction, cursor specular highlights, and sparkle particles",
+    "glowVividTitle": "Vivid",
+    "glowVividDesc": "Full aurora gradients, refractive borders, cursor specular tracking, and sparkle bursts",
+    "glowSoftTitle": "Soft",
+    "glowSoftDesc": "Subtle frosted glass with muted ambient gradients and particles disabled for distraction-free focus",
+    "languageTitle": "Language",
+    "languageDesc": "Change interface copy and date formatting. Your preference syncs to your account.",
+    "languageSaved": "Interface language updated"
+  },
+  "about": {
+    "versionBadge": "Version {{version}}",
+    "description": "A lightweight, private, self-hosted cloud notebook for individuals and invited small teams. Built around a Notebook → Section → Page / Subpage hierarchy with optional 2FA, strict per-user isolation, and instant full-text search.",
+    "currentVersionLabel": "Version",
+    "storageLabel": "Storage",
+    "storageValue": "Self-hosted SQLite + FTS5",
+    "securityLabel": "Security",
+    "securityValue": "Per-user isolation · TOTP 2FA",
+    "backupFormatLabel": "Backup format",
+    "backupFormatValue": ".airnote / Markdown"
+  }
+}

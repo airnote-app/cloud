@@ -1,0 +1,55 @@
+{
+  "time": {
+    "justNow": "刚刚",
+    "minutesAgo": "{{count}} 分钟前",
+    "today": "今天 {{time}}",
+    "yesterday": "昨天 {{time}}",
+    "never": "从未",
+    "neverLoggedIn": "尚未登录"
+  },
+  "actions": {
+    "cancel": "取消",
+    "confirm": "确认",
+    "save": "保存",
+    "saving": "保存中...",
+    "close": "关闭",
+    "back": "返回",
+    "copy": "复制",
+    "copied": "已复制",
+    "delete": "删除",
+    "edit": "编辑",
+    "rename": "重命名",
+    "loading": "加载中...",
+    "refresh": "刷新",
+    "retry": "重试",
+    "download": "下载",
+    "processing": "处理中..."
+  },
+  "status": {
+    "current": "当前",
+    "enabled": "已开启",
+    "disabled": "未开启",
+    "verifyingSession": "正在验证安全会话...",
+    "loadingWorkspace": "正在加载您的私密工作台...",
+    "loggedOut": "已安全退出 AirNote",
+    "logoutSaveFailed": "当前笔记尚未保存成功，已取消退出以防丢失修改，请重试后再退出",
+    "sessionExpiredSignedOut": "当前登录会话已失效，已安全退出登录"
+  },
+  "theme": {
+    "lightName": "冰晶晨露",
+    "darkName": "星钻夜幕",
+    "toastAuto": "✦ 已切换为自动外观（当前跟随系统：{{resolved}}）",
+    "toastDark": "✦ 已切换为星钻夜幕主题",
+    "toastLight": "✦ 已切换为冰晶晨露主题",
+    "toastGlowSoft": "已切换为柔和护眼光效",
+    "toastGlowVivid": "✦ 已切换为璀璨琉璃光效"
+  },
+  "language": {
+    "label": "语言",
+    "switchAria": "切换界面语言",
+    "followBrowser": "跟随浏览器",
+    "followBrowserDesc": "自动匹配当前浏览器语言",
+    "zhCN": "简体中文",
+    "en": "English"
+  }
+}

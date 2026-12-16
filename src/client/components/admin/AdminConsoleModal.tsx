@@ -1,6 +1,11 @@
 import { type FormEvent, type MouseEvent, useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { LOCALE_OPTIONS, type LocalePreference } from '@shared/locales';
 import type { AdminUserItem, AuditLogItem, AuthUser, UserRole } from '@shared/types';
-import { ApiError, adminApi } from '@client/api/client';
+import { adminApi } from '@client/api/client';
+import { getActiveLocale } from '@client/i18n';
+import { getErrorMessage } from '@client/i18n/errors';
+import { formatShortDateTime } from '@client/i18n/format';
 import { burstSparkles } from '@client/utils/effects';
 
 interface AdminConsoleModalProps {
@@ -10,45 +15,13 @@ interface AdminConsoleModalProps {
   onToast: (message: string) => void;
 }
 
-const ACTION_LABELS: Record<string, string> = {
-  cli_init_admin: 'CLI 初始化超级管理员',
-  web_init_admin: '应用端初始化超级管理员',
-  login_success: '密码登录成功',
-  login_2fa_success: '2FA 登录成功',
-  login_recovery_code_success: '恢复码登录成功',
-  login_failed: '登录失败',
-  login_blocked_disabled: '停用账号拦截',
-  login_rate_limited: '登录限流拦截',
-  '2fa_failed': '2FA 校验失败',
-  '2fa_replay_blocked': '2FA 重放拦截',
-  '2fa_rate_limited': '2FA 限流拦截',
-  '2fa_enabled': '开启 2FA',
-  '2fa_disabled': '关闭 2FA',
-  password_changed: '自主修改密码',
-  logout: '退出登录',
-  admin_create_user: '管理员创建成员',
-  admin_disable_user: '管理员停用成员',
-  admin_enable_user: '管理员启用成员',
-  admin_reset_password: '管理员重置密码',
-  admin_reset_2fa: '管理员解绑 2FA',
-};
-
-function formatTime(ts: number | null): string {
-  if (!ts) return '尚未登录';
-  return new Date(ts).toLocaleString('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  });
-}
-
 export function AdminConsoleModal({
   currentUser,
   softGlow,
   onClose,
   onToast,
 }: AdminConsoleModalProps) {
+  const { t, i18n } = useTranslation(['admin', 'common']);
   const [tab, setTab] = useState<'users' | 'audit'>('users');
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [usersLoading, setUsersLoading] = useState(true);
@@ -57,8 +30,19 @@ export function AdminConsoleModal({
   const [newUsername, setNewUsername] = useState('');
   const [newDisplayName, setNewDisplayName] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('user');
+  const [newLocale, setNewLocale] = useState<LocalePreference>(() => getActiveLocale());
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const formatTime = (ts: number | null): string => {
+    if (!ts) return t('common:time.neverLoggedIn');
+    return formatShortDateTime(ts);
+  };
+
+  const getAuditActionLabel = (action: string): string => {
+    const key = `admin:audit.actions.${action}`;
+    return i18n.exists(key) ? String(t(key as never)) : action;
+  };
 
   // One-time temporary password banner
   const [tempCredBanner, setTempCredBanner] = useState<{
@@ -80,7 +64,7 @@ export function AdminConsoleModal({
       const res = await adminApi.listUsers();
       setUsers(res.users);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '加载成员列表失败');
+      setError(getErrorMessage(err, 'admin:users.errLoadUsers'));
     } finally {
       setUsersLoading(false);
     }
@@ -94,7 +78,7 @@ export function AdminConsoleModal({
       setLogsTotal(res.total);
       setLogsPage(res.page);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '加载审计日志失败');
+      setError(getErrorMessage(err, 'admin:audit.errLoadLogs'));
     } finally {
       setLogsLoading(false);
     }
@@ -119,21 +103,23 @@ export function AdminConsoleModal({
         username: newUsername.trim(),
         displayName: newDisplayName.trim(),
         role: newRole,
+        locale: newLocale,
       });
       setUsers((prev) => [...prev, res.user]);
       setTempCredBanner({
         username: res.user.username,
         password: res.temporaryPassword,
-        label: `成员「${res.user.displayName}」已创建`,
+        label: t('admin:users.tempCredCreatedLabel', { name: res.user.displayName }),
       });
       setNewUsername('');
       setNewDisplayName('');
       setNewRole('user');
+      setNewLocale(getActiveLocale());
       setShowCreate(false);
       burstSparkles(null, softGlow);
-      onToast(`✦ 已创建成员 ${res.user.displayName}`);
+      onToast(t('admin:users.toastCreated', { name: res.user.displayName }));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '创建成员失败');
+      setError(getErrorMessage(err, 'admin:users.errCreateUser'));
     } finally {
       setSubmitting(false);
     }
@@ -147,11 +133,11 @@ export function AdminConsoleModal({
       setUsers((prev) => prev.map((item) => (item.id === u.id ? res.user : item)));
       onToast(
         nextStatus === 'disabled'
-          ? `已停用 ${u.displayName} 并即时吊销其所有活跃会话`
-          : `已重新启用 ${u.displayName}`,
+          ? t('admin:users.toastDisabled', { name: u.displayName })
+          : t('admin:users.toastEnabled', { name: u.displayName }),
       );
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '更新状态失败');
+      setError(getErrorMessage(err, 'admin:users.errUpdateStatus'));
     }
   };
 
@@ -162,15 +148,15 @@ export function AdminConsoleModal({
       setTempCredBanner({
         username: u.username,
         password: res.temporaryPassword,
-        label: `已为「${u.displayName}」重置临时密码`,
+        label: t('admin:users.tempCredResetLabel', { name: u.displayName }),
       });
       setUsers((prev) =>
         prev.map((item) => (item.id === u.id ? { ...item, mustChangePassword: true } : item)),
       );
       burstSparkles(evt, softGlow);
-      onToast(`✦ 已重置 ${u.displayName} 的密码并踢下线`);
+      onToast(t('admin:users.toastResetPassword', { name: u.displayName }));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '重置密码失败');
+      setError(getErrorMessage(err, 'admin:users.errResetPassword'));
     }
   };
 
@@ -179,9 +165,9 @@ export function AdminConsoleModal({
     try {
       const res = await adminApi.reset2fa(u.id);
       setUsers((prev) => prev.map((item) => (item.id === u.id ? res.user : item)));
-      onToast(`已为 ${u.displayName} 解绑 2FA`);
+      onToast(t('admin:users.toastReset2fa', { name: u.displayName }));
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '解绑 2FA 失败');
+      setError(getErrorMessage(err, 'admin:users.errReset2fa'));
     }
   };
 
@@ -189,12 +175,15 @@ export function AdminConsoleModal({
     if (!tempCredBanner) return;
     try {
       await navigator.clipboard.writeText(
-        `AirNote 账号：${tempCredBanner.username}\n临时密码：${tempCredBanner.password}`,
+        t('admin:users.tempCredClipboard', {
+          username: tempCredBanner.username,
+          password: tempCredBanner.password,
+        }),
       );
       burstSparkles(evt, softGlow);
-      onToast('✦ 已复制账号与临时密码');
+      onToast(t('admin:users.toastCopiedCred'));
     } catch {
-      onToast('复制失败，请手动复制');
+      onToast(t('admin:users.toastCopyFailed'));
     }
   };
 
@@ -216,9 +205,9 @@ export function AdminConsoleModal({
           style={{ borderBottom: '1px solid var(--border-soft)' }}
         >
           <div className="min-w-0">
-            <h3 className="text-base font-extrabold truncate">AirNote 管理员控制台</h3>
+            <h3 className="text-base font-extrabold truncate">{t('admin:console.title')}</h3>
             <p className="text-[11px] truncate" style={{ color: 'var(--text-muted)' }}>
-              仅管理员可见 · 成员账号生命周期管理（严格隔离私有笔记）
+              {t('admin:console.subtitle')}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -226,18 +215,22 @@ export function AdminConsoleModal({
               <button
                 type="button"
                 onClick={() => {
-                  setShowCreate((prev) => !prev);
+                  setShowCreate((prev) => {
+                    const next = !prev;
+                    if (next) setNewLocale(getActiveLocale());
+                    return next;
+                  });
                   setError(null);
                 }}
                 className="btn-crystal px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
               >
-                {showCreate ? '收起表单' : '+ 创建成员'}
+                {showCreate ? t('admin:users.collapseForm') : t('admin:users.createToggle')}
               </button>
             )}
             <button
               type="button"
               onClick={onClose}
-              aria-label="关闭"
+              aria-label={t('common:actions.close')}
               className="w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer"
               style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
             >
@@ -260,7 +253,7 @@ export function AdminConsoleModal({
               color: tab === 'users' ? 'var(--brand)' : 'var(--text-secondary)',
             }}
           >
-            成员管理 ({users.length})
+            {t('admin:console.tabUsers', { count: users.length })}
           </button>
           <button
             type="button"
@@ -274,7 +267,7 @@ export function AdminConsoleModal({
               color: tab === 'audit' ? 'var(--brand)' : 'var(--text-secondary)',
             }}
           >
-            安全审计日志
+            {t('admin:console.tabAudit')}
           </button>
         </div>
 
@@ -303,7 +296,7 @@ export function AdminConsoleModal({
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold text-emerald-500">
-                  ✦ {tempCredBanner.label}（临时密码仅显示一次）
+                  {t('admin:users.tempCredHeader', { label: tempCredBanner.label })}
                 </span>
                 <button
                   type="button"
@@ -317,11 +310,11 @@ export function AdminConsoleModal({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="font-mono-num text-xs space-y-0.5">
                   <div>
-                    <span style={{ color: 'var(--text-muted)' }}>账号：</span>
+                    <span style={{ color: 'var(--text-muted)' }}>{t('admin:users.tempCredAccountLabel')}</span>
                     <strong>{tempCredBanner.username}</strong>
                   </div>
                   <div>
-                    <span style={{ color: 'var(--text-muted)' }}>临时密码：</span>
+                    <span style={{ color: 'var(--text-muted)' }}>{t('admin:users.tempCredPasswordLabel')}</span>
                     <strong className="select-all">{tempCredBanner.password}</strong>
                   </div>
                 </div>
@@ -331,7 +324,7 @@ export function AdminConsoleModal({
                   className="px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
                   style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                 >
-                  一键复制分发
+                  {t('admin:users.tempCredCopyButton')}
                 </button>
               </div>
             </div>
@@ -348,14 +341,14 @@ export function AdminConsoleModal({
                     border: '1px solid var(--callout-border)',
                   }}
                 >
-                  <div className="text-xs font-bold">创建新受邀成员（系统自动生成一次性强密码）</div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="text-xs font-bold">{t('admin:users.createTitle')}</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <input
                       type="text"
                       required
                       value={newDisplayName}
                       onChange={(e) => setNewDisplayName(e.target.value)}
-                      placeholder="成员姓名（如：陈默）"
+                      placeholder={t('admin:users.displayNamePlaceholder')}
                       className="px-3.5 py-2 rounded-xl text-[16px] sm:text-xs outline-none"
                       style={{
                         background: 'var(--glass-input)',
@@ -368,7 +361,7 @@ export function AdminConsoleModal({
                       required
                       value={newUsername}
                       onChange={(e) => setNewUsername(e.target.value)}
-                      placeholder="登录账号 / 邮箱"
+                      placeholder={t('admin:users.usernamePlaceholder')}
                       className="px-3.5 py-2 rounded-xl text-[16px] sm:text-xs outline-none"
                       style={{
                         background: 'var(--glass-input)',
@@ -386,8 +379,27 @@ export function AdminConsoleModal({
                         color: 'var(--text-primary)',
                       }}
                     >
-                      <option value="user">普通成员</option>
-                      <option value="admin">管理员</option>
+                      <option value="user">{t('admin:users.roleMember')}</option>
+                      <option value="admin">{t('admin:users.roleAdmin')}</option>
+                    </select>
+                    <select
+                      value={newLocale ?? ''}
+                      onChange={(e) =>
+                        setNewLocale((e.target.value || null) as LocalePreference)
+                      }
+                      className="px-3.5 py-2 rounded-xl text-[16px] sm:text-xs outline-none"
+                      style={{
+                        background: 'var(--glass-input)',
+                        border: '1px solid var(--border-strong)',
+                        color: 'var(--text-primary)',
+                      }}
+                    >
+                      <option value="">{t('admin:users.localeFollowBrowser')}</option>
+                      {LOCALE_OPTIONS.map((opt) => (
+                        <option key={opt.code} value={opt.code}>
+                          {opt.nativeName}
+                        </option>
+                      ))}
                     </select>
                   </div>
                   <div className="flex justify-end gap-2">
@@ -397,14 +409,14 @@ export function AdminConsoleModal({
                       className="px-3.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer"
                       style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
                     >
-                      取消
+                      {t('common:actions.cancel')}
                     </button>
                     <button
                       type="submit"
                       disabled={submitting}
                       className="btn-crystal px-4 py-1.5 rounded-xl text-xs font-bold cursor-pointer"
                     >
-                      {submitting ? '创建中...' : '确认创建并生成密码'}
+                      {submitting ? t('admin:users.creating') : t('admin:users.confirmCreate')}
                     </button>
                   </div>
                 </form>
@@ -412,7 +424,7 @@ export function AdminConsoleModal({
 
               {usersLoading ? (
                 <div className="py-12 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  正在加载成员列表...
+                  {t('admin:users.loading')}
                 </div>
               ) : (
                 <div className="space-y-2.5">
@@ -439,7 +451,7 @@ export function AdminConsoleModal({
                                   className="px-1.5 py-0.5 rounded text-[10px] font-semibold"
                                   style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
                                 >
-                                  管理员
+                                  {t('admin:users.badgeAdmin')}
                                 </span>
                               )}
                               <span
@@ -451,19 +463,22 @@ export function AdminConsoleModal({
                                   color: u.totpEnabled ? '#10b981' : 'var(--text-muted)',
                                 }}
                               >
-                                {u.totpEnabled ? '2FA 已开启' : '未开 2FA'}
+                                {u.totpEnabled ? t('admin:users.badge2faOn') : t('admin:users.badge2faOff')}
                               </span>
                               {u.status === 'disabled' && (
                                 <span
                                   className="px-1.5 py-0.5 rounded text-[10px] font-semibold text-rose-500"
                                   style={{ background: 'rgba(244, 63, 94, 0.12)' }}
                                 >
-                                  已停用
+                                  {t('admin:users.badgeDisabled')}
                                 </span>
                               )}
                             </div>
                             <div className="text-[11px] font-mono-num truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-                              {u.username} · 最近登录：{formatTime(u.lastLoginAt)}
+                              {t('admin:users.lastLogin', {
+                                username: u.username,
+                                time: formatTime(u.lastLoginAt),
+                              })}
                             </div>
                           </div>
                         </div>
@@ -475,7 +490,7 @@ export function AdminConsoleModal({
                             className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold cursor-pointer"
                             style={{ background: 'var(--glass-input)', border: '1px solid var(--border-soft)', color: 'var(--text-secondary)' }}
                           >
-                            重置密码
+                            {t('admin:users.resetPassword')}
                           </button>
                           {u.totpEnabled && (
                             <button
@@ -484,7 +499,7 @@ export function AdminConsoleModal({
                               className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold cursor-pointer"
                               style={{ background: 'rgba(245, 158, 11, 0.12)', color: '#d97706' }}
                             >
-                              解绑 2FA
+                              {t('admin:users.reset2fa')}
                             </button>
                           )}
                           {!isSelf && (
@@ -500,7 +515,7 @@ export function AdminConsoleModal({
                                 color: u.status === 'active' ? '#f43f5e' : '#10b981',
                               }}
                             >
-                              {u.status === 'active' ? '停用' : '启用'}
+                              {u.status === 'active' ? t('admin:users.disable') : t('admin:users.enable')}
                             </button>
                           )}
                         </div>
@@ -514,11 +529,11 @@ export function AdminConsoleModal({
             <>
               {logsLoading ? (
                 <div className="py-12 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  正在加载审计日志...
+                  {t('admin:audit.loading')}
                 </div>
               ) : logs.length === 0 ? (
                 <div className="py-12 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                  暂无安全审计记录
+                  {t('admin:audit.empty')}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -534,7 +549,7 @@ export function AdminConsoleModal({
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-bold" style={{ color: 'var(--text-primary)' }}>
-                            {ACTION_LABELS[item.action] || item.action}
+                            {getAuditActionLabel(item.action)}
                           </span>
                           <span
                             className="font-mono-num text-[10px] px-1.5 py-0.5 rounded"
@@ -544,7 +559,10 @@ export function AdminConsoleModal({
                           </span>
                         </div>
                         <div className="text-[11px] mt-0.5 truncate" style={{ color: 'var(--text-secondary)' }}>
-                          操作者：{item.actorDisplayName ? `${item.actorDisplayName} (${item.actorUsername})` : '系统 / 未登录'}
+                          {t('admin:audit.actorLabel')}
+                          {item.actorDisplayName
+                            ? `${item.actorDisplayName} (${item.actorUsername})`
+                            : t('admin:audit.actorSystem')}
                           {item.targetInfo ? ` · ${item.targetInfo}` : ''}
                         </div>
                       </div>
@@ -560,7 +578,7 @@ export function AdminConsoleModal({
               {logsTotal > PAGE_SIZE && (
                 <div className="flex items-center justify-between pt-2 text-xs">
                   <span style={{ color: 'var(--text-muted)' }}>
-                    共 {logsTotal} 条 · 第 {logsPage} / {totalPages} 页
+                    {t('admin:audit.pagination', { total: logsTotal, page: logsPage, totalPages })}
                   </span>
                   <div className="flex gap-2">
                     <button
@@ -570,7 +588,7 @@ export function AdminConsoleModal({
                       className="px-3 py-1 rounded-xl font-semibold cursor-pointer disabled:opacity-40"
                       style={{ background: 'var(--glass-subtle)' }}
                     >
-                      上一页
+                      {t('admin:audit.prevPage')}
                     </button>
                     <button
                       type="button"
@@ -579,7 +597,7 @@ export function AdminConsoleModal({
                       className="px-3 py-1 rounded-xl font-semibold cursor-pointer disabled:opacity-40"
                       style={{ background: 'var(--glass-subtle)' }}
                     >
-                      下一页
+                      {t('admin:audit.nextPage')}
                     </button>
                   </div>
                 </div>

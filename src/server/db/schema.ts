@@ -160,6 +160,16 @@ export const MIGRATIONS: SchemaMigration[] = [
     // 幂等：已有 v0.3.0 数据库首次升级时同样安全执行
     up: (db) => db.exec(SCHEMA_SQL),
   },
+  {
+    version: 2,
+    name: 'add user locale preference (v0.5.0)',
+    up: (db) => {
+      const cols = db.prepare('PRAGMA table_info(users)').all() as Array<{ name: string }>;
+      if (!cols.some((c) => c.name === 'locale')) {
+        db.exec('ALTER TABLE users ADD COLUMN locale TEXT');
+      }
+    },
+  },
 ];
 
 export function getSystemMeta(db: SqlDb, key: string): string | null {

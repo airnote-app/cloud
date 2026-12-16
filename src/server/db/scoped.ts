@@ -225,6 +225,7 @@ export class ScopedDatabase {
     icon?: string;
     color?: string;
     createDefaultSection?: boolean;
+    defaultSectionName?: string;
   }): { notebook: NotebookItem; defaultSection?: SectionItem } {
     const countRow = this.db
       .prepare('SELECT COUNT(*) AS cnt, COALESCE(MAX(sort_order), -1) AS max_order FROM notebooks WHERE user_id = ?')
@@ -248,17 +249,18 @@ export class ScopedDatabase {
 
       if (input.createDefaultSection !== false) {
         const secId = generateId();
+        const sectionName = input.defaultSectionName?.trim() || '默认分区';
         this.db
           .prepare(
             `INSERT INTO sections (id, user_id, notebook_id, name, color, sort_order, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
           )
-          .run(secId, this.userId, id, '默认分区', color, now, now);
+          .run(secId, this.userId, id, sectionName, color, now, now);
 
         defaultSection = {
           id: secId,
           notebookId: id,
-          name: '默认分区',
+          name: sectionName,
           color,
           sortOrder: 0,
           pageCount: 0,

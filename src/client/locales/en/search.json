@@ -1,0 +1,7 @@
+{
+  "placeholder": "Quick search AirNote (FTS5 titles & body)...",
+  "searching": "Searching...",
+  "empty": "No matching notes found",
+  "footerEngine": "Private FTS5 full-text search",
+  "footerShortcuts": "↑↓ Navigate · Enter Open · Esc Close"
+}

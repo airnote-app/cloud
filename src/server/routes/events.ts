@@ -24,16 +24,20 @@ export function createEventRoutes(deps: AppDeps): Hono<AppEnv> {
       }
     }
     if (!sameOrigin) {
-      return jsonError(c, 403, 'CSRF_FORBIDDEN', '跨站请求已被拒绝');
+      return jsonError(c, 403, 'CSRF_FORBIDDEN', 'Cross-origin WebSocket request rejected', {
+        reason: 'cross_origin',
+      });
     }
     return requireAuth(c, next);
   }, (c) => {
     const hub = deps.eventHub;
     if (!hub?.acceptWebSocket) {
-      return jsonError(c, 404, 'NOT_FOUND', '当前部署未启用 WebSocket 实时通道');
+      return jsonError(c, 404, 'NOT_FOUND', 'WebSocket realtime channel is not enabled', {
+        reason: 'ws_disabled',
+      });
     }
     if (c.req.header('upgrade')?.toLowerCase() !== 'websocket') {
-      return jsonError(c, 426, 'UPGRADE_REQUIRED', '请使用 WebSocket 连接');
+      return jsonError(c, 426, 'UPGRADE_REQUIRED', 'WebSocket upgrade required');
     }
     const rawClientId = c.req.query('clientId')?.trim() || null;
     return hub.acceptWebSocket({
@@ -48,7 +52,9 @@ export function createEventRoutes(deps: AppDeps): Hono<AppEnv> {
   // GET /api/events?clientId=<tabId>
   router.get('/', (c) => {
     if (!deps.eventHub?.subscribe) {
-      return jsonError(c, 404, 'NOT_FOUND', '当前部署未启用 SSE 实时通道');
+      return jsonError(c, 404, 'NOT_FOUND', 'SSE realtime channel is not enabled', {
+        reason: 'sse_disabled',
+      });
     }
     const userId = c.get('user').id;
     const sessionId = c.get('sessionId');

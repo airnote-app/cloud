@@ -194,23 +194,26 @@ export function tiptapJsonToMarkdown(contentJson: string, fallbackText = ''): st
   }
 }
 
-export function buildPageMarkdownDocument(page: {
-  title: string;
-  contentJson: string;
-  contentText: string;
-}): string {
-  const title = (page.title || '无标题页面').trim();
+export function buildPageMarkdownDocument(
+  page: {
+    title: string;
+    contentJson: string;
+    contentText: string;
+  },
+  untitledFallback = '无标题页面',
+): string {
+  const title = (page.title || untitledFallback).trim();
   const body = tiptapJsonToMarkdown(page.contentJson, page.contentText);
   return body ? `# ${title}\n\n${body}\n` : `# ${title}\n`;
 }
 
-export function sanitizeMarkdownFilename(title: string): string {
-  const base = (title || '无标题页面')
+export function sanitizeMarkdownFilename(title: string, untitledFallback = '无标题页面'): string {
+  const base = (title || untitledFallback)
     .trim()
     .replace(/[/\\?%*:|"<>]/g, '_')
     .replace(/\s+/g, ' ')
     .slice(0, 80);
-  return `${base || '无标题页面'}.md`;
+  return `${base || untitledFallback}.md`;
 }
 
 export function downloadTextFile(filename: string, content: string, mimeType = 'text/markdown;charset=utf-8'): void {

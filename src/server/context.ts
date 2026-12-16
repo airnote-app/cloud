@@ -2,6 +2,7 @@ import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import type { SqlDb } from './adapters/db/types.js';
 import type { BlobStorage } from './adapters/storage/types.js';
+import { isLocale } from '../shared/locales.js';
 import type {
   AuthUser,
   RealtimeTransport,
@@ -22,6 +23,7 @@ export interface UserRow {
   password_hash: string;
   role: UserRole;
   status: UserStatus;
+  locale?: string | null;
   totp_secret_enc: string | null;
   totp_enabled: number;
   totp_last_step: number | null;
@@ -92,6 +94,7 @@ export function mapUserRow(row: UserRow): AuthUser {
     displayName: row.display_name,
     role: row.role,
     status: row.status,
+    locale: isLocale(row.locale) ? row.locale : null,
     totpEnabled: row.totp_enabled === 1,
     mustChangePassword: row.must_change_password === 1,
     createdAt: row.created_at,

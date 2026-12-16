@@ -1,7 +1,8 @@
 import { type KeyboardEvent, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { SearchResultItem } from '@shared/types';
 import { searchApi } from '@client/api/client';
-import { formatRelativeTime } from '@client/stores/useWorkspace';
+import { formatRelativeTime } from '@client/i18n/format';
 
 interface QuickSearchModalProps {
   onClose: () => void;
@@ -29,6 +30,7 @@ function renderHighlighted(text: string, query: string) {
 }
 
 export function QuickSearchModal({ onClose, onSelectPage }: QuickSearchModalProps) {
+  const { t } = useTranslation(['search', 'common', 'workspace']);
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResultItem[]>([]);
   const [selectedIndex, setSelectedIndex] = useState(0);
@@ -98,7 +100,7 @@ export function QuickSearchModal({ onClose, onSelectPage }: QuickSearchModalProp
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="全文检索 AirNote（FTS5 标题与正文）..."
+            placeholder={t('search:placeholder')}
             className="flex-1 bg-transparent text-[16px] sm:text-[15px] outline-none"
             style={{ color: 'var(--text-primary)' }}
           />
@@ -108,18 +110,18 @@ export function QuickSearchModal({ onClose, onSelectPage }: QuickSearchModalProp
             className="text-xs font-semibold cursor-pointer"
             style={{ color: 'var(--text-muted)' }}
           >
-            取消
+            {t('common:actions.cancel')}
           </button>
         </div>
 
         <div className="max-h-80 overflow-y-auto p-2.5 space-y-1">
           {loading ? (
             <div className="py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-              正在检索...
+              {t('search:searching')}
             </div>
           ) : results.length === 0 ? (
             <div className="py-8 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-              未找到匹配笔记
+              {t('search:empty')}
             </div>
           ) : (
             results.map((item, idx) => {
@@ -140,7 +142,7 @@ export function QuickSearchModal({ onClose, onSelectPage }: QuickSearchModalProp
                 >
                   <div className="min-w-0 flex-1">
                     <div className="text-xs font-bold truncate flex items-center gap-1.5">
-                      <span>{renderHighlighted(item.title || '无标题页面', query)}</span>
+                      <span>{renderHighlighted(item.title || t('workspace:page.untitled'), query)}</span>
                       {item.isPinned && <span className="text-amber-400">★</span>}
                     </div>
                     {item.snippet && (
@@ -181,8 +183,8 @@ export function QuickSearchModal({ onClose, onSelectPage }: QuickSearchModalProp
           className="px-4 py-2 flex items-center justify-between text-[10px]"
           style={{ borderTop: '1px solid var(--border-soft)', color: 'var(--text-muted)' }}
         >
-          <span>FTS5 私有隔离全文检索</span>
-          <span className="hidden sm:inline font-mono-num">↑↓ 选择 · Enter 打开 · Esc 关闭</span>
+          <span>{t('search:footerEngine')}</span>
+          <span className="hidden sm:inline font-mono-num">{t('search:footerShortcuts')}</span>
         </div>
       </div>
     </div>

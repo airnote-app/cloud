@@ -3,6 +3,8 @@ import {
   createPageSchema,
   reorderIdsSchema,
   updateSectionSchema,
+  validationErrorDetails,
+  validationErrorMessage,
 } from '../../shared/validators.js';
 import { type AppDeps, type AppEnv, emitWorkspaceEvent, jsonError } from '../context.js';
 import { createScopedDb } from '../db/scoped.js';
@@ -29,14 +31,17 @@ export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '分区更新参数不正确',
+        'Invalid section update payload',
+        validationErrorDetails(parsed.error),
       );
     }
 
     const scoped = createScopedDb(deps.db, c.get('user').id);
     const updated = scoped.updateSection(c.req.param('id'), parsed.data);
     if (!updated) {
-      return jsonError(c, 404, 'NOT_FOUND', '分区或目标笔记本不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Section or target notebook not found', {
+        reason: 'section_or_notebook',
+      });
     }
     emitWorkspaceEvent(deps, c, 'section.changed', {
       sectionId: updated.id,
@@ -62,7 +67,7 @@ export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
     const scoped = createScopedDb(deps.db, userId);
     const deleted = scoped.deleteSection(sectionId);
     if (!deleted) {
-      return jsonError(c, 404, 'NOT_FOUND', '分区不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Section not found', { reason: 'section' });
     }
     if (attachmentPaths.length > 0) {
       await deps.storage.deleteMany(userId, attachmentPaths);
@@ -76,7 +81,7 @@ export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
     const scoped = createScopedDb(deps.db, c.get('user').id);
     const pages = scoped.listPages(c.req.param('secId'));
     if (!pages) {
-      return jsonError(c, 404, 'NOT_FOUND', '分区不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Section not found', { reason: 'section' });
     }
     return c.json({ pages });
   });
@@ -90,14 +95,17 @@ export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '页面参数不正确',
+        validationErrorMessage(parsed.error, 'Invalid page payload'),
+        validationErrorDetails(parsed.error),
       );
     }
 
     const scoped = createScopedDb(deps.db, c.get('user').id);
     const page = scoped.createPage(c.req.param('secId'), parsed.data);
     if (!page) {
-      return jsonError(c, 404, 'NOT_FOUND', '目标分区或父页面不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Target section or parent page not found', {
+        reason: 'section_or_parent',
+      });
     }
     emitWorkspaceEvent(deps, c, 'page.created', {
       pageId: page.id,
@@ -113,14 +121,16 @@ export function createSectionRoutes(deps: AppDeps): Hono<AppEnv> {
     const body = await c.req.json().catch(() => null);
     const parsed = reorderIdsSchema.safeParse(body);
     if (!parsed.success) {
-      return jsonError(c, 400, 'VALIDATION_ERROR', '排序参数不正确');
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid reorder payload', {
+        reason: 'invalid_order',
+      });
     }
 
     const sectionId = c.req.param('secId');
     const scoped = createScopedDb(deps.db, c.get('user').id);
     const ok = scoped.reorderPages(sectionId, parsed.data.orderedIds);
     if (!ok) {
-      return jsonError(c, 404, 'NOT_FOUND', '分区不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Section not found', { reason: 'section' });
     }
     emitWorkspaceEvent(deps, c, 'pages.reordered', { sectionId });
     return c.json({ ok: true, pages: scoped.listPages(sectionId) });

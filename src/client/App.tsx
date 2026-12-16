@@ -1,6 +1,13 @@
-import { type MouseEvent, useCallback, useEffect, useState } from 'react';
+import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import type { LocalePreference } from '@shared/locales';
 import type { AuthUser, PortalInfoResponse, SearchResultItem } from '@shared/types';
 import { authApi, portalApi } from '@client/api/client';
+import i18n, {
+  applyLocalePreference,
+  getStoredLocale,
+  syncAuthenticatedUserLocale,
+} from '@client/i18n';
 import { BrandLogo } from '@client/components/BrandLogo';
 import { LoginPage } from '@client/components/auth/LoginPage';
 import { DesktopWorkspace } from '@client/components/desktop/DesktopWorkspace';
@@ -9,7 +16,9 @@ import { type MobileScreen, MobileWorkspace } from '@client/components/mobile/Mo
 import { QuickSearchModal } from '@client/components/search/QuickSearchModal';
 import { ForceChangePasswordModal } from '@client/components/security/ForceChangePasswordModal';
 import { SettingsModal } from '@client/components/settings/SettingsModal';
+import { setNotificationUser } from '@client/stores/notifications';
 import { useWorkspace } from '@client/stores/useWorkspace';
+import { createSerializedPreferenceController } from '@client/utils/asyncGuards';
 import {
   burstSparkles,
   triggerEntranceSheen,
@@ -25,7 +34,193 @@ import {
   subscribeSystemTheme,
 } from '@client/utils/theme';
 
+interface AuthenticatedWorkspaceShellProps {
+  user: AuthUser;
+  portalInfo: PortalInfoResponse | null;
+  theme: ThemeMode;
+  resolvedTheme: ResolvedTheme;
+  softGlow: boolean;
+  onSetTheme: (next: ThemeMode, evt?: MouseEvent) => void;
+  onSetSoftGlow: (next: boolean, evt?: MouseEvent) => void;
+  onUpdateLocale: (next: LocalePreference) => Promise<void>;
+  onUserUpdated: (updated: AuthUser) => void;
+  onCompleteLogout: () => Promise<void>;
+  onRequireRelogin: (message: string) => void;
+  onToast: (message: string) => void;
+}
+
+function AuthenticatedWorkspaceShell({
+  user,
+  portalInfo,
+  theme,
+  resolvedTheme,
+  softGlow,
+  onSetTheme,
+  onSetSoftGlow,
+  onUpdateLocale,
+  onUserUpdated,
+  onCompleteLogout,
+  onRequireRelogin,
+  onToast,
+}: AuthenticatedWorkspaceShellProps) {
+  const { t } = useTranslation('common');
+  const [mobileScreen, setMobileScreen] = useState<MobileScreen>('notebooks');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+  const loggingOutRef = useRef(false);
+
+  const handleSessionExpired = useCallback(() => {
+    onRequireRelogin(t('status.sessionExpiredSignedOut'));
+  }, [onRequireRelogin, t]);
+
+  const workspace = useWorkspace(
+    user.id,
+    onToast,
+    portalInfo?.realtimeTransport ?? 'sse',
+    {
+      interactionLocked: loggingOut,
+      onSessionExpired: handleSessionExpired,
+    },
+  );
+
+  // Global keyboard shortcuts: ⌘K / Ctrl+K for search, Escape to close modals
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (loggingOutRef.current) return;
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      } else if (e.key === 'Escape') {
+        setSearchOpen(false);
+        setSettingsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const handleLogout = async () => {
+    if (loggingOutRef.current) return;
+    loggingOutRef.current = true;
+    workspace.setInteractionLocked(true);
+    setLoggingOut(true);
+    setSearchOpen(false);
+    setSettingsOpen(false);
+    let didExitWorkspace = false;
+    try {
+      const outcome = await workspace.flushPendingSave({ silentAuthExpired: true });
+      if (outcome === 'auth_expired') {
+        didExitWorkspace = true;
+        onRequireRelogin(t('status.sessionExpiredSignedOut'));
+        return;
+      }
+      if (outcome !== 'saved') {
+        onToast(t('status.logoutSaveFailed'));
+        return;
+      }
+      didExitWorkspace = true;
+      await onCompleteLogout();
+    } finally {
+      if (!didExitWorkspace) {
+        workspace.setInteractionLocked(false);
+        loggingOutRef.current = false;
+        setLoggingOut(false);
+      }
+    }
+  };
+
+  const handleSelectSearchPage = async (page: SearchResultItem) => {
+    await workspace.jumpToPage(page.notebookId, page.sectionId, page.id);
+    setMobileScreen('editor');
+  };
+
+  if (workspace.loading) {
+    return (
+      <main className="relative z-10 flex-1 flex items-center justify-center min-h-[100dvh]">
+        <div className="crystal-card rounded-3xl px-8 py-6 flex items-center gap-3 animate-crystal">
+          <BrandLogo size="sm" />
+          <span className="text-sm font-semibold" style={{ color: 'var(--text-secondary)' }}>
+            {t('status.loadingWorkspace')}
+          </span>
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <>
+      <DesktopWorkspace
+        user={user}
+        workspace={workspace}
+        softGlow={softGlow}
+        interactionLocked={loggingOut}
+        onOpenSearch={() => setSearchOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onLogout={() => void handleLogout()}
+        onToast={onToast}
+      />
+      <MobileWorkspace
+        user={user}
+        workspace={workspace}
+        screen={mobileScreen}
+        onScreenChange={setMobileScreen}
+        softGlow={softGlow}
+        interactionLocked={loggingOut}
+        onOpenSearch={() => setSearchOpen(true)}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onLogout={() => void handleLogout()}
+        onToast={onToast}
+      />
+
+      {/* Global Modals */}
+      {!loggingOut && searchOpen && (
+        <QuickSearchModal
+          onClose={() => setSearchOpen(false)}
+          onSelectPage={(p) => void handleSelectSearchPage(p)}
+        />
+      )}
+
+      {!loggingOut && user.mustChangePassword && (
+        <ForceChangePasswordModal
+          softGlow={softGlow}
+          onUpdated={onUserUpdated}
+          onToast={onToast}
+        />
+      )}
+
+      {!loggingOut && settingsOpen && (
+        <SettingsModal
+          currentUser={user}
+          theme={theme}
+          resolvedTheme={resolvedTheme}
+          softGlow={softGlow}
+          onSetTheme={onSetTheme}
+          onSetSoftGlow={onSetSoftGlow}
+          onUpdateLocale={onUpdateLocale}
+          onUserUpdated={onUserUpdated}
+          onDataImported={() => workspace.reloadAll()}
+          onRequireRelogin={onRequireRelogin}
+          onClose={() => setSettingsOpen(false)}
+          onToast={onToast}
+        />
+      )}
+
+      {!loggingOut && workspace.remoteConflict && (
+        <RemoteConflictModal
+          conflict={workspace.remoteConflict}
+          localPage={workspace.activePage}
+          onLoadRemote={workspace.resolveConflictLoadRemote}
+          onKeepLocal={workspace.resolveConflictKeepLocal}
+          onToast={onToast}
+        />
+      )}
+    </>
+  );
+}
+
 export function App() {
+  const { t } = useTranslation('common');
   const [user, setUser] = useState<AuthUser | null>(null);
   const [portalInfo, setPortalInfo] = useState<PortalInfoResponse | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
@@ -35,16 +230,14 @@ export function App() {
     () => localStorage.getItem('airnote-glow') === 'soft',
   );
 
-  const [mobileScreen, setMobileScreen] = useState<MobileScreen>('notebooks');
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const authSessionEpochRef = useRef(0);
+  const localeCtrlRef = useRef(createSerializedPreferenceController<LocalePreference>());
+  const committedStoredLocaleRef = useRef<LocalePreference>(getStoredLocale());
 
   const showToast = useCallback((message: string) => {
     setToast(message);
   }, []);
-
-  const workspace = useWorkspace(Boolean(user), showToast, portalInfo?.realtimeTransport ?? 'sse');
 
   useEffect(() => {
     return subscribeSystemTheme(setSystemTheme);
@@ -65,14 +258,28 @@ export function App() {
   }, [toast]);
 
   useEffect(() => {
+    setNotificationUser(user?.id ?? null);
+    if (user) {
+      localeCtrlRef.current.setCommitted(user.locale);
+      committedStoredLocaleRef.current = user.locale ?? getStoredLocale();
+    }
+  }, [user?.id]);
+
+  useEffect(() => {
     let active = true;
+    const initEpoch = authSessionEpochRef.current;
     Promise.allSettled([authApi.me(), portalApi.info()])
       .then(([meRes, portalRes]) => {
         if (!active) return;
-        if (meRes.status === 'fulfilled') {
-          setUser(meRes.value.user);
-        } else {
-          setUser(null);
+        if (authSessionEpochRef.current === initEpoch) {
+          if (meRes.status === 'fulfilled') {
+            setNotificationUser(meRes.value.user.id);
+            setUser(meRes.value.user);
+            void syncAuthenticatedUserLocale(meRes.value.user.locale);
+          } else {
+            setNotificationUser(null);
+            setUser(null);
+          }
         }
         if (portalRes.status === 'fulfilled') {
           setPortalInfo(portalRes.value);
@@ -92,22 +299,6 @@ export function App() {
     }
   }, [checkingAuth, user?.id, softGlow]);
 
-  // Global keyboard shortcuts: ⌘K / Ctrl+K for search, Escape to close modals
-  useEffect(() => {
-    if (!user) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setSearchOpen((prev) => !prev);
-      } else if (e.key === 'Escape') {
-        setSearchOpen(false);
-        setSettingsOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [user]);
-
   const handleSetTheme = (next: ThemeMode, evt?: MouseEvent) => {
     if (next === theme) return;
     setTheme(next);
@@ -115,10 +306,12 @@ export function App() {
     burstSparkles(evt, softGlow);
     if (next === 'auto') {
       showToast(
-        `✦ 已切换为自动外观（当前跟随系统：${systemTheme === 'dark' ? '星钻夜幕' : '冰晶晨露'}）`,
+        t('theme.toastAuto', {
+          resolved: systemTheme === 'dark' ? t('theme.darkName') : t('theme.lightName'),
+        }),
       );
     } else {
-      showToast(next === 'dark' ? '✦ 已切换为星钻夜幕主题' : '✦ 已切换为冰晶晨露主题');
+      showToast(next === 'dark' ? t('theme.toastDark') : t('theme.toastLight'));
     }
   };
 
@@ -127,35 +320,86 @@ export function App() {
     setSoftGlow(next);
     localStorage.setItem('airnote-glow', next ? 'soft' : 'brilliant');
     if (!next) burstSparkles(evt, false);
-    showToast(next ? '已切换为柔和护眼光效' : '✦ 已切换为璀璨琉璃光效');
+    showToast(next ? t('theme.toastGlowSoft') : t('theme.toastGlowVivid'));
   };
 
-  const handleLogout = async () => {
-    await workspace.flushPendingSave();
-    setSearchOpen(false);
-    setSettingsOpen(false);
-    setMobileScreen('notebooks');
+  const handleCompleteLogout = useCallback(async () => {
+    authSessionEpochRef.current += 1;
+    localeCtrlRef.current.invalidateSession();
+    setNotificationUser(null);
     try {
       await authApi.logout();
     } catch {
       // Ignore network errors on logout and clear local session state
     }
     setUser(null);
-    showToast('已安全退出 AirNote');
-  };
+    showToast(t('status.loggedOut'));
+  }, [showToast, t]);
 
-  const handleRequireRelogin = (message: string) => {
-    setSearchOpen(false);
-    setSettingsOpen(false);
-    setMobileScreen('notebooks');
-    setUser(null);
-    showToast(message);
-  };
+  const handleRequireRelogin = useCallback(
+    (message: string) => {
+      authSessionEpochRef.current += 1;
+      localeCtrlRef.current.invalidateSession();
+      setNotificationUser(null);
+      setUser(null);
+      showToast(message);
+    },
+    [showToast],
+  );
 
-  const handleSelectSearchPage = async (page: SearchResultItem) => {
-    await workspace.jumpToPage(page.notebookId, page.sectionId, page.id);
-    setMobileScreen('editor');
-  };
+  const handleUserUpdated = useCallback((updated: AuthUser) => {
+    const capturedEpoch = authSessionEpochRef.current;
+    setUser((prev) => {
+      if (authSessionEpochRef.current !== capturedEpoch) return prev;
+      if (!prev || prev.id !== updated.id) return prev;
+      return { ...prev, ...updated };
+    });
+  }, []);
+
+  const handleUpdateLocale = useCallback(
+    async (next: LocalePreference): Promise<void> => {
+      const current = user;
+      if (!current) return;
+      const capturedEpoch = authSessionEpochRef.current;
+      const expectedUserId = current.id;
+
+      await localeCtrlRef.current.update(next, {
+        shouldSkip: (currentDesired) => {
+          const effective = currentDesired !== undefined ? currentDesired : current.locale;
+          return effective === next && (next !== null || getStoredLocale() === null);
+        },
+        persist: async (targetLocale) => {
+          const res = await authApi.updateMe({ locale: targetLocale });
+          if (authSessionEpochRef.current !== capturedEpoch || res.user.id !== expectedUserId) {
+            return { applied: false, value: targetLocale };
+          }
+          committedStoredLocaleRef.current = res.user.locale;
+          return { applied: true, value: res.user.locale };
+        },
+        onLatestCommitted: async (committedLocale, isStillLatest) => {
+          if (!isStillLatest() || authSessionEpochRef.current !== capturedEpoch) return;
+          const effectiveLocale = await applyLocalePreference(committedLocale);
+          if (!isStillLatest() || authSessionEpochRef.current !== capturedEpoch) return;
+          setUser((prev) =>
+            prev && prev.id === expectedUserId ? { ...prev, locale: committedLocale } : prev,
+          );
+          showToast(String(i18n.t('settings:appearance.languageSaved', { lng: effectiveLocale })));
+        },
+        onLatestRollback: async (committedLocale, isStillLatest) => {
+          if (committedLocale === undefined) return;
+          if (!isStillLatest() || authSessionEpochRef.current !== capturedEpoch) return;
+          const targetStoredLocale =
+            committedLocale !== null ? committedLocale : committedStoredLocaleRef.current;
+          await applyLocalePreference(targetStoredLocale);
+          if (!isStillLatest() || authSessionEpochRef.current !== capturedEpoch) return;
+          setUser((prev) =>
+            prev && prev.id === expectedUserId ? { ...prev, locale: committedLocale } : prev,
+          );
+        },
+      });
+    },
+    [user, showToast],
+  );
 
   const rootClass = `airnote-root theme-${resolvedTheme} ${softGlow ? 'glow-soft' : ''}`;
 
@@ -200,7 +444,7 @@ export function App() {
           <div className="crystal-card rounded-3xl px-8 py-6 flex items-center gap-3 animate-crystal">
             <BrandLogo size="sm" />
             <span className="text-sm font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              正在验证安全会话...
+              {t('status.verifyingSession')}
             </span>
           </div>
         </main>
@@ -214,84 +458,31 @@ export function App() {
             setPortalInfo((prev) => (prev ? { ...prev, initialized: true } : prev));
           }}
           onAuthenticated={(authedUser) => {
+            authSessionEpochRef.current += 1;
+            localeCtrlRef.current.invalidateSession();
+            localeCtrlRef.current.setCommitted(authedUser.locale);
+            committedStoredLocaleRef.current = authedUser.locale ?? getStoredLocale();
+            setNotificationUser(authedUser.id);
             setPortalInfo((prev) => (prev ? { ...prev, initialized: true } : prev));
-            setMobileScreen('notebooks');
             setUser(authedUser);
+            void syncAuthenticatedUserLocale(authedUser.locale);
           }}
           onToast={showToast}
         />
-      ) : workspace.loading ? (
-        <main className="relative z-10 flex-1 flex items-center justify-center min-h-[100dvh]">
-          <div className="crystal-card rounded-3xl px-8 py-6 flex items-center gap-3 animate-crystal">
-            <BrandLogo size="sm" />
-            <span className="text-sm font-semibold" style={{ color: 'var(--text-secondary)' }}>
-              正在加载您的私密工作台...
-            </span>
-          </div>
-        </main>
       ) : (
-        <>
-          <DesktopWorkspace
-            user={user}
-            workspace={workspace}
-            softGlow={softGlow}
-            onOpenSearch={() => setSearchOpen(true)}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onLogout={() => void handleLogout()}
-            onToast={showToast}
-          />
-          <MobileWorkspace
-            user={user}
-            workspace={workspace}
-            screen={mobileScreen}
-            onScreenChange={setMobileScreen}
-            softGlow={softGlow}
-            onOpenSearch={() => setSearchOpen(true)}
-            onOpenSettings={() => setSettingsOpen(true)}
-            onLogout={() => void handleLogout()}
-            onToast={showToast}
-          />
-        </>
-      )}
-
-      {/* Global Modals */}
-      {user && searchOpen && (
-        <QuickSearchModal
-          onClose={() => setSearchOpen(false)}
-          onSelectPage={(p) => void handleSelectSearchPage(p)}
-        />
-      )}
-
-      {user && user.mustChangePassword && (
-        <ForceChangePasswordModal
-          softGlow={softGlow}
-          onUpdated={(updated) => setUser(updated)}
-          onToast={showToast}
-        />
-      )}
-
-      {user && settingsOpen && (
-        <SettingsModal
-          currentUser={user}
+        <AuthenticatedWorkspaceShell
+          key={user.id}
+          user={user}
+          portalInfo={portalInfo}
           theme={theme}
           resolvedTheme={resolvedTheme}
           softGlow={softGlow}
           onSetTheme={handleSetTheme}
           onSetSoftGlow={handleSetSoftGlow}
-          onUserUpdated={(updated) => setUser(updated)}
-          onDataImported={() => workspace.reloadAll()}
+          onUpdateLocale={handleUpdateLocale}
+          onUserUpdated={handleUserUpdated}
+          onCompleteLogout={handleCompleteLogout}
           onRequireRelogin={handleRequireRelogin}
-          onClose={() => setSettingsOpen(false)}
-          onToast={showToast}
-        />
-      )}
-
-      {user && workspace.remoteConflict && (
-        <RemoteConflictModal
-          conflict={workspace.remoteConflict}
-          localPage={workspace.activePage}
-          onLoadRemote={workspace.resolveConflictLoadRemote}
-          onKeepLocal={workspace.resolveConflictKeepLocal}
           onToast={showToast}
         />
       )}

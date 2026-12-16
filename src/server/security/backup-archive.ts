@@ -15,6 +15,7 @@ const exportedUserSchema = z.object({
   password_hash: z.string().min(1),
   role: z.enum(['admin', 'user']),
   status: z.enum(['active', 'disabled']),
+  locale: z.string().nullable().optional(),
   totp_secret_plain: z.string().nullable().optional(),
   totp_enabled: z.number().int(),
   totp_last_step: z.number().int().nullable().optional(),
@@ -146,15 +147,37 @@ export function encodeAirNoteArchive(payload: AirNoteArchivePayload): Buffer {
   return Buffer.concat([MAGIC_HEADER, salt, iv, authTag, encrypted]);
 }
 
+export class BackupArchiveError extends Error {
+  constructor(
+    public readonly reason:
+      | 'invalid_format'
+      | 'unsupported_format'
+      | 'corrupted_or_tampered'
+      | 'decompress_failed'
+      | 'invalid_json'
+      | 'invalid_schema',
+    message: string,
+  ) {
+    super(message);
+    this.name = 'BackupArchiveError';
+  }
+}
+
 export function decodeAirNoteArchive(raw: Buffer): AirNoteArchivePayload {
   const minHeaderLen = MAGIC_HEADER.length + SALT_BYTES + IV_BYTES + TAG_BYTES;
   if (raw.length <= minHeaderLen) {
-    throw new Error('文件格式无效，仅支持 AirNote 专用备份文件 (.airnote)');
+    throw new BackupArchiveError(
+      'invalid_format',
+      'Invalid file format; only AirNote backup archives (.airnote) are supported',
+    );
   }
 
   const header = raw.subarray(0, MAGIC_HEADER.length);
   if (!header.equals(MAGIC_HEADER)) {
-    throw new Error('文件格式不受支持，请选择有效的 AirNote 专用导出文件 (.airnote)');
+    throw new BackupArchiveError(
+      'unsupported_format',
+      'Unsupported file format; please choose a valid AirNote archive (.airnote)',
+    );
   }
 
   let offset = MAGIC_HEADER.length;
@@ -174,26 +197,35 @@ export function decodeAirNoteArchive(raw: Buffer): AirNoteArchivePayload {
     decipher.setAuthTag(authTag);
     compressed = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   } catch {
-    throw new Error('备份文件校验失败，文件可能已损坏或非本应用导出格式');
+    throw new BackupArchiveError(
+      'corrupted_or_tampered',
+      'Backup verification failed; file may be corrupted or not an AirNote archive',
+    );
   }
 
   let jsonStr: string;
   try {
     jsonStr = zlib.gunzipSync(compressed).toString('utf8');
   } catch {
-    throw new Error('备份文件解压失败，文件可能已损坏');
+    throw new BackupArchiveError(
+      'decompress_failed',
+      'Failed to decompress backup archive; file may be corrupted',
+    );
   }
 
   let parsedRaw: unknown;
   try {
     parsedRaw = JSON.parse(jsonStr);
   } catch {
-    throw new Error('备份文件内容格式无效');
+    throw new BackupArchiveError('invalid_json', 'Backup archive payload is not valid JSON');
   }
 
   const validated = airNoteArchivePayloadSchema.safeParse(parsedRaw);
   if (!validated.success) {
-    throw new Error('备份数据结构校验不通过，请确认文件由 AirNote 导出');
+    throw new BackupArchiveError(
+      'invalid_schema',
+      'Backup data schema validation failed; confirm the file was exported by AirNote',
+    );
   }
 
   return validated.data;

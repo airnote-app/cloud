@@ -1,0 +1,46 @@
+{
+  "title": "设置",
+  "subtitleAdmin": "外观设置 · 密码与 2FA · 用户管理 · 安全审计日志 · 导入/导出",
+  "subtitleUser": "外观设置 · 修改密码与 2FA 安全设置",
+  "tabs": {
+    "appearance": "外观设置",
+    "security": "密码与 2FA",
+    "users": "用户管理",
+    "usersCount": "用户管理 ({{count}})",
+    "audit": "安全审计日志",
+    "data": "导入/导出",
+    "about": "关于"
+  },
+  "appearance": {
+    "themeTitle": "深浅外观",
+    "themeDesc": "在清爽明亮的「冰晶晨露」与静谧深邃的「星钻夜幕」之间自由切换，或自动跟随系统外观",
+    "themeLightTitle": "冰晶晨露（浅色）",
+    "themeLightDesc": "通透明亮，适合白天阅读与整理",
+    "themeDarkTitle": "星钻夜幕（深色）",
+    "themeDarkDesc": "深邃低眩光，适合夜间沉浸书写",
+    "themeAutoTitle": "跟随系统（自动）",
+    "themeAutoDesc": "自动跟随设备外观（当前：{{mode}}）",
+    "modeDark": "深色",
+    "modeLight": "浅色",
+    "glowTitle": "光效强度",
+    "glowDesc": "控制极光背景、琉璃折光边框、光标镜面高光与星光粒子的呈现强度",
+    "glowVividTitle": "璀璨琉璃（强光效）",
+    "glowVividDesc": "饱满流光极光、高饱和折光边框、光标高光追踪与星尘粒子",
+    "glowSoftTitle": "柔和护眼（极简光效）",
+    "glowSoftDesc": "大幅淡化极光背景、关闭粒子与光标高光，纯净磨砂更专注",
+    "languageTitle": "界面语言",
+    "languageDesc": "切换所有界面文案与日期格式，将同步保存到当前账号。",
+    "languageSaved": "已切换界面语言"
+  },
+  "about": {
+    "versionBadge": "Version {{version}}",
+    "description": "轻盈、私密、私有化部署的个人与受邀小团队网络记事本。采用笔记本 → 分区 → 页面 / 子页面三级结构，支持双因素认证 (2FA)、用户数据严格隔离与全文实时检索。",
+    "currentVersionLabel": "当前版本",
+    "storageLabel": "数据存储",
+    "storageValue": "私有化 SQLite + FTS5",
+    "securityLabel": "安全隔离",
+    "securityValue": "独立账号隔离 · TOTP 2FA",
+    "backupFormatLabel": "备份格式",
+    "backupFormatValue": ".airnote / Markdown"
+  }
+}

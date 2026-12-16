@@ -1,0 +1,55 @@
+{
+  "time": {
+    "justNow": "Just now",
+    "minutesAgo": "{{count}}m ago",
+    "today": "Today {{time}}",
+    "yesterday": "Yesterday {{time}}",
+    "never": "Never",
+    "neverLoggedIn": "Never signed in"
+  },
+  "actions": {
+    "cancel": "Cancel",
+    "confirm": "Confirm",
+    "save": "Save",
+    "saving": "Saving...",
+    "close": "Close",
+    "back": "Back",
+    "copy": "Copy",
+    "copied": "Copied",
+    "delete": "Delete",
+    "edit": "Edit",
+    "rename": "Rename",
+    "loading": "Loading...",
+    "refresh": "Refresh",
+    "retry": "Retry",
+    "download": "Download",
+    "processing": "Processing..."
+  },
+  "status": {
+    "current": "Current",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "verifyingSession": "Verifying secure session...",
+    "loadingWorkspace": "Loading your private workspace...",
+    "loggedOut": "Signed out of AirNote",
+    "logoutSaveFailed": "Could not save your latest edits. Sign-out was cancelled to protect your changes.",
+    "sessionExpiredSignedOut": "Your session expired. Signed out safely."
+  },
+  "theme": {
+    "lightName": "Light",
+    "darkName": "Dark",
+    "toastAuto": "✦ Switched to System theme (currently {{resolved}})",
+    "toastDark": "✦ Switched to Dark theme",
+    "toastLight": "✦ Switched to Light theme",
+    "toastGlowSoft": "Switched to Soft glow",
+    "toastGlowVivid": "✦ Switched to Vivid glow"
+  },
+  "language": {
+    "label": "Language",
+    "switchAria": "Switch interface language",
+    "followBrowser": "Follow browser",
+    "followBrowserDesc": "Automatically match your browser language",
+    "zhCN": "简体中文",
+    "en": "English"
+  }
+}

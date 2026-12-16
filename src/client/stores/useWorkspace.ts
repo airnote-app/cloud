@@ -9,7 +9,16 @@ import {
   type WorkspaceEvent,
 } from '@shared/types';
 import { ApiError, eventsApi, getClientId, notesApi } from '@client/api/client';
+import i18n from '@client/i18n';
+import { getErrorMessage } from '@client/i18n/errors';
+import { formatRelativeTime } from '@client/i18n/format';
 import { pushAppNotification } from '@client/stores/notifications';
+import {
+  type FlushSaveOutcome,
+  createDraftDrainController,
+} from '@client/utils/asyncGuards';
+
+export { formatRelativeTime };
 
 export type SyncStatus = 'synced' | 'dirty' | 'saving' | 'error';
 
@@ -20,20 +29,6 @@ export interface RemoteConflictState {
   serverPage: PageDetail | null;
   permanent?: boolean;
   detectedAt: number;
-}
-
-export function formatRelativeTime(ts: number): string {
-  const diff = Date.now() - ts;
-  if (diff < 60_000) return '刚刚';
-  if (diff < 3600_000) return `${Math.floor(diff / 60_000)} 分钟前`;
-  const d = new Date(ts);
-  const now = new Date();
-  const hhmm = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-  if (d.toDateString() === now.toDateString()) return `今天 ${hhmm}`;
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) return `昨天 ${hhmm}`;
-  return `${d.getMonth() + 1}月${d.getDate()}日`;
 }
 
 function buildContentJsonFromText(text: string): string {
@@ -58,10 +53,15 @@ const WS_POLL_FALLBACK_MS = 30_000;
 const WS_MAX_FAILURES_BEFORE_POLLING = 4;
 
 export function useWorkspace(
-  enabled: boolean,
+  sessionUserId: string | null,
   onToast: (msg: string) => void,
   realtimeTransport: RealtimeTransport = 'sse',
+  options?: {
+    interactionLocked?: boolean;
+    onSessionExpired?: () => void;
+  },
 ) {
+  const enabled = Boolean(sessionUserId);
   const [loading, setLoading] = useState(true);
   const [notebooks, setNotebooks] = useState<NotebookItem[]>([]);
   const [allSections, setAllSections] = useState<SectionItem[]>([]);
@@ -79,12 +79,42 @@ export function useWorkspace(
   const [attachmentRevision, setAttachmentRevision] = useState(0);
   const [remoteConflict, setRemoteConflict] = useState<RemoteConflictState | null>(null);
 
-  const pendingDraftRef = useRef<PendingDraft | null>(null);
+  const drainRef = useRef(createDraftDrainController<PendingDraft>());
   const saveTimerRef = useRef<number | null>(null);
-  const savingInFlightRef = useRef(false);
+  const pageLoadSeqRef = useRef(0);
+  const sectionLoadSeqRef = useRef(0);
+  const notebookLoadSeqRef = useRef(0);
+  const draftVersionRef = useRef(0);
   const baseUpdatedAtRef = useRef<{ pageId: string; updatedAt: number } | null>(null);
+  const pageBaseUpdatedAtRef = useRef<Map<string, number>>(new Map());
   const activeEditSourcesRef = useRef<Set<string>>(new Set());
   const sidebarRefreshTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const sessionUserIdRef = useRef(sessionUserId);
+  sessionUserIdRef.current = sessionUserId;
+  const interactionLockedPropRef = useRef(Boolean(options?.interactionLocked));
+  interactionLockedPropRef.current = Boolean(options?.interactionLocked);
+  const manualInteractionLockRef = useRef(false);
+  const isInteractionLocked = () =>
+    interactionLockedPropRef.current || manualInteractionLockRef.current;
+  const setInteractionLocked = useCallback((locked: boolean) => {
+    manualInteractionLockRef.current = locked;
+  }, []);
+  const onSessionExpiredRef = useRef(options?.onSessionExpired);
+  onSessionExpiredRef.current = options?.onSessionExpired;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      drainRef.current.invalidateSession();
+    };
+  }, []);
+
+  const isSessionAlive = useCallback(
+    (reqEpoch: number) => mountedRef.current && drainRef.current.getSessionEpoch() === reqEpoch,
+    [],
+  );
 
   const activeNotebookIdRef = useRef(activeNotebookId);
   activeNotebookIdRef.current = activeNotebookId;
@@ -110,124 +140,165 @@ export function useWorkspace(
   }, []);
 
   const reportError = useCallback(
-    (err: unknown, fallback: string) => {
-      const detail = err instanceof ApiError ? err.message : fallback;
+    (err: unknown, fallbackKey: string) => {
+      const fallbackText = String(i18n.t(fallbackKey as never));
+      const detail = getErrorMessage(err, fallbackKey);
       onToast(detail);
       pushAppNotification({
-        title: fallback,
-        body: detail !== fallback ? detail : undefined,
+        titleKey: fallbackKey,
+        body: detail !== fallbackText ? detail : undefined,
         category: 'sync',
         severity: 'critical',
-        dedupeKey: `sync:err:${fallback}`,
+        dedupeKey: `sync:err:${fallbackKey}`,
+        expectedUserId: sessionUserIdRef.current ?? undefined,
       });
     },
     [onToast],
   );
 
-  const flushPendingSave = useCallback(async (options?: { force?: boolean }) => {
-    if (saveTimerRef.current !== null) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-    }
-    const draft = pendingDraftRef.current;
-    if (!draft) return;
-    if (savingInFlightRef.current && !options?.force) return;
-
-    pendingDraftRef.current = null;
-    savingInFlightRef.current = true;
-    setSyncStatus('saving');
-
-    const expectedUpdatedAt =
-      !options?.force && baseUpdatedAtRef.current?.pageId === draft.pageId
-        ? baseUpdatedAtRef.current.updatedAt
-        : undefined;
-
-    try {
-      const { page } = await notesApi.updatePage(draft.pageId, {
-        title: draft.title,
-        contentText: draft.contentText,
-        contentJson: draft.contentJson,
-        ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
-      });
-      if (baseUpdatedAtRef.current?.pageId === page.id || activePageIdRef.current === page.id) {
-        baseUpdatedAtRef.current = { pageId: page.id, updatedAt: page.updatedAt };
+  const flushPendingSave = useCallback(
+    async (options?: { force?: boolean; silentAuthExpired?: boolean }): Promise<FlushSaveOutcome> => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
       }
-      setPages((prev) =>
-        prev.map((p) =>
-          p.id === page.id
-            ? { ...p, title: page.title, preview: page.preview, updatedAt: page.updatedAt }
-            : p,
-        ),
-      );
-      setPinnedPages((prev) =>
-        prev.map((p) =>
-          p.id === page.id
-            ? { ...p, title: page.title, preview: page.preview, updatedAt: page.updatedAt }
-            : p,
-        ),
-      );
-      setActivePage((prev) =>
-        prev && prev.id === page.id ? { ...prev, updatedAt: page.updatedAt } : prev,
+
+      const outcome = await drainRef.current.flush(
+        async (draft, { force, epoch }) => {
+          setSyncStatus('saving');
+          const expectedUpdatedAt = !force
+            ? (pageBaseUpdatedAtRef.current.get(draft.pageId) ??
+                (baseUpdatedAtRef.current?.pageId === draft.pageId
+                  ? baseUpdatedAtRef.current.updatedAt
+                  : undefined))
+            : undefined;
+
+          try {
+            const { page } = await notesApi.updatePage(draft.pageId, {
+              title: draft.title,
+              contentText: draft.contentText,
+              contentJson: draft.contentJson,
+              ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
+            });
+            if (!isSessionAlive(epoch)) {
+              return 'error';
+            }
+            pageBaseUpdatedAtRef.current.set(page.id, page.updatedAt);
+            if (baseUpdatedAtRef.current?.pageId === page.id || activePageIdRef.current === page.id) {
+              baseUpdatedAtRef.current = { pageId: page.id, updatedAt: page.updatedAt };
+            }
+            setPages((prev) =>
+              prev.map((p) =>
+                p.id === page.id
+                  ? { ...p, title: page.title, preview: page.preview, updatedAt: page.updatedAt }
+                  : p,
+              ),
+            );
+            setPinnedPages((prev) =>
+              prev.map((p) =>
+                p.id === page.id
+                  ? { ...p, title: page.title, preview: page.preview, updatedAt: page.updatedAt }
+                  : p,
+              ),
+            );
+            setActivePage((prev) =>
+              prev && prev.id === page.id ? { ...prev, updatedAt: page.updatedAt } : prev,
+            );
+            return 'saved';
+          } catch (err) {
+            if (!isSessionAlive(epoch)) {
+              return 'error';
+            }
+            if (err instanceof ApiError && err.status === 401) {
+              setSyncStatus('error');
+              if (!options?.silentAuthExpired) {
+                const expiredMsg = i18n.t('workspace:sync.sessionExpiredKeepDraft');
+                onToast(expiredMsg);
+                pushAppNotification({
+                  titleKey: 'workspace:sync.saveFailedTitle',
+                  bodyKey: 'workspace:sync.sessionExpiredKeepDraft',
+                  category: 'sync',
+                  severity: 'critical',
+                  dedupeKey: 'sync:auth_expired',
+                  persist: false,
+                  expectedUserId: sessionUserIdRef.current ?? undefined,
+                });
+              }
+              return 'auth_expired';
+            }
+            if (err instanceof ApiError && err.status === 409 && err.code === 'PAGE_CONFLICT') {
+              const serverPage =
+                (err.details as { serverPage?: PageDetail } | undefined)?.serverPage ?? null;
+              setSyncStatus('dirty');
+              setRemoteConflict({
+                kind: 'updated',
+                pageId: draft.pageId,
+                hasLocalChanges: true,
+                serverPage,
+                detectedAt: Date.now(),
+              });
+              pushAppNotification({
+                titleKey: 'notifications:items.syncConflictTitle',
+                bodyKey: 'workspace:sync.conflictBody',
+                bodyParams: { title: draft.title || i18n.t('workspace:page.untitled') },
+                category: 'sync',
+                severity: 'critical',
+                dedupeKey: `sync:conflict:${draft.pageId}`,
+                persist: false,
+                expectedUserId: sessionUserIdRef.current ?? undefined,
+              });
+              return 'conflict';
+            }
+            setSyncStatus('error');
+            const reason = getErrorMessage(err, 'workspace:sync.serviceUnavailable');
+            pushAppNotification({
+              titleKey: 'workspace:sync.saveFailedTitle',
+              bodyKey: 'workspace:sync.saveFailedBody',
+              bodyParams: {
+                title: draft.title || i18n.t('workspace:page.untitled'),
+                reason,
+              },
+              category: 'sync',
+              severity: 'critical',
+              dedupeKey: `sync:save:${draft.pageId}`,
+              persist: false,
+              expectedUserId: sessionUserIdRef.current ?? undefined,
+            });
+            return 'error';
+          }
+        },
+        { force: options?.force },
       );
 
-      // If newer keystrokes queued while this request was in flight, schedule another flush
-      if (pendingDraftRef.current) {
-        setSyncStatus('dirty');
-        if (saveTimerRef.current !== null) {
-          window.clearTimeout(saveTimerRef.current);
-        }
-        saveTimerRef.current = window.setTimeout(() => {
-          void flushPendingSave();
-        }, 320);
-      } else {
+      if (outcome === 'saved' && !drainRef.current.hasPending()) {
         setSyncStatus('synced');
       }
-    } catch (err) {
-      // Preserve unsaved draft so user never loses work
-      if (!pendingDraftRef.current) {
-        pendingDraftRef.current = draft;
-      }
-      if (err instanceof ApiError && err.status === 409 && err.code === 'PAGE_CONFLICT') {
-        const serverPage =
-          (err.details as { serverPage?: PageDetail } | undefined)?.serverPage ?? null;
-        setSyncStatus('dirty');
-        setRemoteConflict({
-          kind: 'updated',
-          pageId: draft.pageId,
-          hasLocalChanges: true,
-          serverPage,
-          detectedAt: Date.now(),
-        });
-        pushAppNotification({
-          title: '检测到多端编辑冲突',
-          body: `页面「${draft.title || '无标题页面'}」已在其他设备更新，请选择保留版本`,
-          category: 'sync',
-          severity: 'critical',
-          dedupeKey: `sync:conflict:${draft.pageId}`,
-        });
-      } else {
-        setSyncStatus('error');
-        const reason = err instanceof ApiError ? err.message : '网络或服务端暂时不可用';
-        pushAppNotification({
-          title: '云端同步保存失败',
-          body: `页面「${draft.title || '无标题页面'}」暂未保存：${reason}`,
-          category: 'sync',
-          severity: 'critical',
-          dedupeKey: `sync:save:${draft.pageId}`,
-        });
-      }
-    } finally {
-      savingInFlightRef.current = false;
+
+      return outcome;
+    },
+    [isSessionAlive, onToast],
+  );
+
+  const ensureSavedBeforeAction = useCallback(async (): Promise<boolean> => {
+    const result = await flushPendingSave();
+    if (result === 'saved') return true;
+    if (result !== 'auth_expired') {
+      onToast(i18n.t('workspace:toast.saveFailedStayOnPage'));
     }
-  }, []);
+    return false;
+  }, [flushPendingSave, onToast]);
 
   const refreshGlobalMeta = useCallback(async () => {
+    const reqEpoch = drainRef.current.getSessionEpoch();
     const [nbRes, allSecRes, pinRes, trashRes] = await Promise.all([
       notesApi.listNotebooks(),
       notesApi.listAllSections(),
       notesApi.listPinnedPages(),
       notesApi.listTrashPages(),
     ]);
+    if (!isSessionAlive(reqEpoch)) {
+      return { notebooks: [], allSections: [], pinnedPages: [], trashPages: [] };
+    }
     setNotebooks(nbRes.notebooks);
     setAllSections(allSecRes.sections);
     setPinnedPages(pinRes.pages);
@@ -238,11 +309,22 @@ export function useWorkspace(
       pinnedPages: pinRes.pages,
       trashPages: trashRes.pages,
     };
-  }, []);
+  }, [isSessionAlive]);
 
   const loadPageDetail = useCallback(
-    async (pageId: string | null) => {
-      await flushPendingSave();
+    async (pageId: string | null, options?: { force?: boolean }) => {
+      if (
+        !options?.force &&
+        pageId !== null &&
+        activePageRef.current?.id === pageId
+      ) {
+        return activePageRef.current;
+      }
+      const reqEpoch = drainRef.current.getSessionEpoch();
+      if (!(await ensureSavedBeforeAction())) return null;
+      if (!isSessionAlive(reqEpoch)) return null;
+      const loadSeq = ++pageLoadSeqRef.current;
+      const startDraftVersion = draftVersionRef.current;
       setRemoteConflict(null);
       setActivePageId(pageId);
       if (!pageId) {
@@ -253,21 +335,48 @@ export function useWorkspace(
       }
       try {
         const { page } = await notesApi.getPage(pageId);
+        if (!isSessionAlive(reqEpoch) || pageLoadSeqRef.current !== loadSeq) {
+          return null;
+        }
+        // Guard against a same-page reload response arriving after newer local edits
+        if (
+          activePageRef.current?.id === page.id &&
+          draftVersionRef.current !== startDraftVersion
+        ) {
+          return activePageRef.current;
+        }
+        // If the user typed into the previous page while this page was loading, flush it before swapping
+        if (drainRef.current.hasPendingForOtherPage(page.id)) {
+          const preSwapOk = await ensureSavedBeforeAction();
+          if (!preSwapOk || !isSessionAlive(reqEpoch) || pageLoadSeqRef.current !== loadSeq) {
+            setActivePageId(activePageRef.current?.id ?? null);
+            return null;
+          }
+        }
+        pageBaseUpdatedAtRef.current.set(page.id, page.updatedAt);
         baseUpdatedAtRef.current = { pageId: page.id, updatedAt: page.updatedAt };
         setActivePage(page);
-        setSyncStatus('synced');
+        if (!drainRef.current.hasPending()) {
+          setSyncStatus('synced');
+        }
         return page;
       } catch (err) {
-        reportError(err, '加载页面失败');
+        if (!isSessionAlive(reqEpoch) || pageLoadSeqRef.current !== loadSeq) {
+          return null;
+        }
+        reportError(err, 'workspace:errors.loadPage');
         return null;
       }
     },
-    [flushPendingSave, reportError],
+    [ensureSavedBeforeAction, isSessionAlive, reportError],
   );
 
   const loadSectionPages = useCallback(
     async (sectionId: string | null, preferredPageId?: string | null) => {
-      await flushPendingSave();
+      const reqEpoch = drainRef.current.getSessionEpoch();
+      if (!(await ensureSavedBeforeAction())) return [];
+      if (!isSessionAlive(reqEpoch)) return [];
+      const secSeq = ++sectionLoadSeqRef.current;
       setActiveSectionId(sectionId);
       if (!sectionId) {
         setPages([]);
@@ -276,6 +385,9 @@ export function useWorkspace(
         return [];
       }
       const { pages: nextPages } = await notesApi.listPages(sectionId);
+      if (!isSessionAlive(reqEpoch) || sectionLoadSeqRef.current !== secSeq) {
+        return [];
+      }
       setPages(nextPages);
       const targetId =
         preferredPageId !== undefined
@@ -284,17 +396,26 @@ export function useWorkspace(
       if (targetId && nextPages.some((p) => p.id === targetId)) {
         await loadPageDetail(targetId);
       } else {
+        if (drainRef.current.hasPending()) {
+          const preSwapOk = await ensureSavedBeforeAction();
+          if (!preSwapOk || !isSessionAlive(reqEpoch) || sectionLoadSeqRef.current !== secSeq) {
+            return nextPages;
+          }
+        }
         setActivePageId(null);
         setActivePage(null);
       }
       return nextPages;
     },
-    [flushPendingSave, loadPageDetail],
+    [ensureSavedBeforeAction, isSessionAlive, loadPageDetail],
   );
 
   const selectNotebook = useCallback(
     async (notebookId: string | null, preferredSectionId?: string | null, preferredPageId?: string | null) => {
-      await flushPendingSave();
+      const reqEpoch = drainRef.current.getSessionEpoch();
+      if (!(await ensureSavedBeforeAction())) return;
+      if (!isSessionAlive(reqEpoch)) return;
+      const nbSeq = ++notebookLoadSeqRef.current;
       setActiveNotebookId(notebookId);
       if (!notebookId) {
         setSections([]);
@@ -305,6 +426,9 @@ export function useWorkspace(
         return;
       }
       const { sections: nextSecs } = await notesApi.listSections(notebookId);
+      if (!isSessionAlive(reqEpoch) || notebookLoadSeqRef.current !== nbSeq) {
+        return;
+      }
       setSections(nextSecs);
       const targetSecId =
         preferredSectionId && nextSecs.some((s) => s.id === preferredSectionId)
@@ -312,12 +436,42 @@ export function useWorkspace(
           : (nextSecs[0]?.id ?? null);
       await loadSectionPages(targetSecId, preferredPageId);
     },
-    [flushPendingSave, loadSectionPages],
+    [ensureSavedBeforeAction, isSessionAlive, loadSectionPages],
   );
 
-  // Initial load on authentication
+  // Initial load on authentication, and immediate reset on logout or account switch
   useEffect(() => {
-    if (!enabled) {
+    drainRef.current.invalidateSession();
+    pageLoadSeqRef.current += 1;
+    sectionLoadSeqRef.current += 1;
+    notebookLoadSeqRef.current += 1;
+
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (sidebarRefreshTimerRef.current !== null) {
+      window.clearTimeout(sidebarRefreshTimerRef.current);
+      sidebarRefreshTimerRef.current = null;
+    }
+    baseUpdatedAtRef.current = null;
+    pageBaseUpdatedAtRef.current.clear();
+    activeEditSourcesRef.current.clear();
+
+    setNotebooks([]);
+    setAllSections([]);
+    setSections([]);
+    setPages([]);
+    setPinnedPages([]);
+    setTrashPages([]);
+    setActiveNotebookId(null);
+    setActiveSectionId(null);
+    setActivePageId(null);
+    setActivePage(null);
+    setRemoteConflict(null);
+    setSyncStatus('synced');
+
+    if (!sessionUserId) {
       setLoading(false);
       return;
     }
@@ -338,20 +492,21 @@ export function useWorkspace(
         }
       })
       .catch((err) => {
-        if (!cancelled) reportError(err, '加载工作台数据失败');
+        if (!cancelled) reportError(err, 'workspace:errors.loadWorkspace');
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => {
       cancelled = true;
+      drainRef.current.invalidateSession();
     };
-  }, [enabled, refreshGlobalMeta, selectNotebook, reportError]);
+  }, [sessionUserId, refreshGlobalMeta, selectNotebook, reportError]);
 
   // Flush pending draft on unload
   useEffect(() => {
     const onBeforeUnload = () => {
-      if (pendingDraftRef.current) {
+      if (drainRef.current.hasPending()) {
         void flushPendingSave();
       }
     };
@@ -361,6 +516,8 @@ export function useWorkspace(
 
   const updateActivePageDraft = useCallback(
     (patch: { title?: string; contentJson?: string; contentText?: string }) => {
+      if (isInteractionLocked()) return;
+      draftVersionRef.current += 1;
       setActivePage((prev) => {
         if (!prev) return prev;
         const nextTitle = patch.title ?? prev.title;
@@ -372,12 +529,12 @@ export function useWorkspace(
             : prev.contentJson);
         const preview = nextText.replace(/\s+/g, ' ').trim().slice(0, 120);
 
-        pendingDraftRef.current = {
+        drainRef.current.enqueue({
           pageId: prev.id,
           title: nextTitle,
           contentJson: nextJson,
           contentText: nextText,
-        };
+        });
         setSyncStatus('dirty');
 
         if (saveTimerRef.current !== null) {
@@ -410,8 +567,11 @@ export function useWorkspace(
 
   const createNotebook = useCallback(
     async (input?: { name?: string; icon?: string; color?: string }) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
-        const defaultName = input?.name?.trim() || `新笔记本 ${notebooks.length + 1}`;
+        const defaultName =
+          input?.name?.trim() ||
+          i18n.t('workspace:notebook.newDefaultName', { index: notebooks.length + 1 });
         const color = input?.color || GEM_COLORS[notebooks.length % GEM_COLORS.length];
         const icon = input?.icon || '📓';
         const res = await notesApi.createNotebook({
@@ -419,83 +579,108 @@ export function useWorkspace(
           icon,
           color,
           createDefaultSection: true,
+          defaultSectionName: i18n.t('workspace:section.defaultName'),
         });
+        if (!isSessionAlive(reqEpoch)) return null;
         await refreshGlobalMeta();
+        if (!isSessionAlive(reqEpoch)) return null;
         await selectNotebook(res.notebook.id, res.defaultSection?.id ?? null, null);
-        onToast(`✦ 已添加笔记本「${res.notebook.name}」`);
+        if (!isSessionAlive(reqEpoch)) return null;
+        onToast(i18n.t('workspace:toast.notebookCreated', { name: res.notebook.name }));
         return res;
       } catch (err) {
-        reportError(err, '添加笔记本失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.createNotebook');
         return null;
       }
     },
-    [notebooks.length, refreshGlobalMeta, selectNotebook, onToast, reportError],
+    [notebooks.length, isSessionAlive, refreshGlobalMeta, selectNotebook, onToast, reportError],
   );
 
   const updateNotebook = useCallback(
     async (id: string, patch: { name?: string; icon?: string; color?: string }) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
         const { notebook } = await notesApi.updateNotebook(id, patch);
+        if (!isSessionAlive(reqEpoch)) return null;
         await refreshGlobalMeta();
-        onToast(`✦ 已更新笔记本「${notebook.name}」`);
+        if (!isSessionAlive(reqEpoch)) return null;
+        onToast(i18n.t('workspace:toast.notebookUpdated', { name: notebook.name }));
         return notebook;
       } catch (err) {
-        reportError(err, '更新笔记本失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.updateNotebook');
         return null;
       }
     },
-    [refreshGlobalMeta, onToast, reportError],
+    [isSessionAlive, refreshGlobalMeta, onToast, reportError],
   );
 
   const deleteNotebook = useCallback(
     async (id: string) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
-        await flushPendingSave();
+        if (!(await ensureSavedBeforeAction())) return false;
+        if (!isSessionAlive(reqEpoch)) return false;
         await notesApi.deleteNotebook(id);
+        if (!isSessionAlive(reqEpoch)) return false;
         const { notebooks: nextNbs } = await refreshGlobalMeta();
+        if (!isSessionAlive(reqEpoch)) return false;
         if (activeNotebookId === id) {
           await selectNotebook(nextNbs[0]?.id ?? null);
         }
-        onToast('已删除笔记本');
+        if (isSessionAlive(reqEpoch)) {
+          onToast(i18n.t('workspace:toast.notebookDeleted'));
+        }
         return true;
       } catch (err) {
-        reportError(err, '删除笔记本失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.deleteNotebook');
         return false;
       }
     },
-    [activeNotebookId, flushPendingSave, refreshGlobalMeta, selectNotebook, onToast, reportError],
+    [activeNotebookId, ensureSavedBeforeAction, isSessionAlive, refreshGlobalMeta, selectNotebook, onToast, reportError],
   );
 
   const createSection = useCallback(
     async (notebookId: string, input?: { name?: string; color?: string }) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
         const nbSections = allSections.filter((s) => s.notebookId === notebookId);
-        const name = input?.name?.trim() || `新分区 ${nbSections.length + 1}`;
+        const name =
+          input?.name?.trim() ||
+          i18n.t('workspace:section.newDefaultName', { index: nbSections.length + 1 });
         const color = input?.color || GEM_COLORS[nbSections.length % GEM_COLORS.length];
         const { section } = await notesApi.createSection(notebookId, { name, color });
+        if (!isSessionAlive(reqEpoch)) return null;
         await refreshGlobalMeta();
+        if (!isSessionAlive(reqEpoch)) return null;
         if (activeNotebookId === notebookId) {
           const { sections: nextSecs } = await notesApi.listSections(notebookId);
+          if (!isSessionAlive(reqEpoch)) return null;
           setSections(nextSecs);
           await loadSectionPages(section.id, null);
         }
-        onToast(`✦ 已添加分区「${section.name}」`);
+        if (isSessionAlive(reqEpoch)) {
+          onToast(i18n.t('workspace:toast.sectionCreated', { name: section.name }));
+        }
         return section;
       } catch (err) {
-        reportError(err, '添加分区失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.createSection');
         return null;
       }
     },
-    [allSections, activeNotebookId, refreshGlobalMeta, loadSectionPages, onToast, reportError],
+    [allSections, activeNotebookId, isSessionAlive, refreshGlobalMeta, loadSectionPages, onToast, reportError],
   );
 
   const updateSection = useCallback(
     async (id: string, patch: { name?: string; color?: string }) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
         const { section } = await notesApi.updateSection(id, patch);
+        if (!isSessionAlive(reqEpoch)) return null;
         await refreshGlobalMeta();
+        if (!isSessionAlive(reqEpoch)) return null;
         if (activeNotebookId) {
           const { sections: nextSecs } = await notesApi.listSections(activeNotebookId);
+          if (!isSessionAlive(reqEpoch)) return null;
           setSections(nextSecs);
         }
         setActivePage((prev) =>
@@ -503,41 +688,49 @@ export function useWorkspace(
             ? { ...prev, sectionName: section.name, sectionColor: section.color }
             : prev,
         );
-        onToast(`✦ 已更新分区「${section.name}」`);
+        onToast(i18n.t('workspace:toast.sectionUpdated', { name: section.name }));
         return section;
       } catch (err) {
-        reportError(err, '更新分区失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.updateSection');
         return null;
       }
     },
-    [activeNotebookId, refreshGlobalMeta, onToast, reportError],
+    [activeNotebookId, isSessionAlive, refreshGlobalMeta, onToast, reportError],
   );
 
   const deleteSection = useCallback(
     async (id: string) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
-        await flushPendingSave();
+        if (!(await ensureSavedBeforeAction())) return false;
+        if (!isSessionAlive(reqEpoch)) return false;
         await notesApi.deleteSection(id);
+        if (!isSessionAlive(reqEpoch)) return false;
         await refreshGlobalMeta();
+        if (!isSessionAlive(reqEpoch)) return false;
         if (activeNotebookId) {
           const { sections: nextSecs } = await notesApi.listSections(activeNotebookId);
+          if (!isSessionAlive(reqEpoch)) return false;
           setSections(nextSecs);
           if (activeSectionId === id) {
             await loadSectionPages(nextSecs[0]?.id ?? null);
           }
         }
-        onToast('已删除分区');
+        if (isSessionAlive(reqEpoch)) {
+          onToast(i18n.t('workspace:toast.sectionDeleted'));
+        }
         return true;
       } catch (err) {
-        reportError(err, '删除分区失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.deleteSection');
         return false;
       }
     },
-    [activeNotebookId, activeSectionId, flushPendingSave, refreshGlobalMeta, loadSectionPages, onToast, reportError],
+    [activeNotebookId, activeSectionId, ensureSavedBeforeAction, isSessionAlive, refreshGlobalMeta, loadSectionPages, onToast, reportError],
   );
 
   const reorderSections = useCallback(
     async (notebookId: string, orderedIds: string[]) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       // Optimistic local update for snappy drag-and-drop
       setSections((prev) => {
         const byId = new Map(prev.map((s) => [s.id, s]));
@@ -553,53 +746,81 @@ export function useWorkspace(
       });
       try {
         const res = await notesApi.reorderSections(notebookId, orderedIds);
+        if (!isSessionAlive(reqEpoch)) return;
         setSections(res.sections);
         await refreshGlobalMeta();
       } catch (err) {
-        reportError(err, '调整分区顺序失败');
+        if (!isSessionAlive(reqEpoch)) return;
+        reportError(err, 'workspace:errors.reorderSections');
         const { sections: fresh } = await notesApi.listSections(notebookId).catch(() => ({ sections: [] }));
+        if (!isSessionAlive(reqEpoch)) return;
         if (fresh.length > 0) setSections(fresh);
       }
     },
-    [refreshGlobalMeta, reportError],
+    [isSessionAlive, refreshGlobalMeta, reportError],
   );
 
   const createPage = useCallback(
     async (sectionId: string, parentPageId: string | null = null) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
-        await flushPendingSave();
+        if (!(await ensureSavedBeforeAction())) return null;
+        if (!isSessionAlive(reqEpoch)) return null;
         // Strictly empty title & empty body — placeholders render via input/textarea placeholder
         const { page } = await notesApi.createPage(sectionId, {
           title: '',
           parentPageId,
         });
+        if (!isSessionAlive(reqEpoch)) return null;
         await refreshGlobalMeta();
+        if (!isSessionAlive(reqEpoch)) return null;
         if (activeNotebookId) {
           const { sections: nextSecs } = await notesApi.listSections(activeNotebookId);
+          if (!isSessionAlive(reqEpoch)) return null;
           setSections(nextSecs);
         }
         const { pages: nextPages } = await notesApi.listPages(sectionId);
+        if (!isSessionAlive(reqEpoch)) return null;
         setActiveSectionId(sectionId);
         setPages(nextPages);
+        if (drainRef.current.hasPendingForOtherPage(page.id)) {
+          const preSwapOk = await ensureSavedBeforeAction();
+          if (!preSwapOk || !isSessionAlive(reqEpoch)) {
+            if (isSessionAlive(reqEpoch)) {
+              onToast(i18n.t('workspace:toast.pageCreatedStayOnCurrent'));
+            }
+            return page;
+          }
+        }
         setRemoteConflict(null);
+        pageBaseUpdatedAtRef.current.set(page.id, page.updatedAt);
         baseUpdatedAtRef.current = { pageId: page.id, updatedAt: page.updatedAt };
         setActivePageId(page.id);
         setActivePage(page);
-        setSyncStatus('synced');
-        onToast(parentPageId ? '✦ 已添加子页面' : '✦ 已添加页面');
+        if (!drainRef.current.hasPending()) {
+          setSyncStatus('synced');
+        }
+        onToast(
+          parentPageId
+            ? i18n.t('workspace:toast.subpageCreated')
+            : i18n.t('workspace:toast.pageCreated'),
+        );
         return page;
       } catch (err) {
-        reportError(err, '添加页面失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.createPage');
         return null;
       }
     },
-    [activeNotebookId, flushPendingSave, refreshGlobalMeta, onToast, reportError],
+    [activeNotebookId, ensureSavedBeforeAction, isSessionAlive, refreshGlobalMeta, onToast, reportError],
   );
 
   const togglePinPage = useCallback(
     async (pageId: string, nextPinned: boolean) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
         const { page } = await notesApi.updatePage(pageId, { isPinned: nextPinned });
+        if (!isSessionAlive(reqEpoch)) return null;
+        pageBaseUpdatedAtRef.current.set(page.id, page.updatedAt);
         if (baseUpdatedAtRef.current?.pageId === pageId) {
           baseUpdatedAtRef.current = { pageId: page.id, updatedAt: page.updatedAt };
         }
@@ -614,56 +835,75 @@ export function useWorkspace(
             : prev,
         );
         const { pages: nextPinnedList } = await notesApi.listPinnedPages();
+        if (!isSessionAlive(reqEpoch)) return null;
         setPinnedPages(nextPinnedList);
-        onToast(page.isPinned ? '★ 已星标置顶' : '已取消星标置顶');
+        onToast(page.isPinned ? i18n.t('workspace:toast.pinned') : i18n.t('workspace:toast.unpinned'));
         return page;
       } catch (err) {
-        reportError(err, '切换星标状态失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.togglePin');
         return null;
       }
     },
-    [onToast, reportError],
+    [isSessionAlive, onToast, reportError],
   );
 
   const movePageToSection = useCallback(
     async (pageId: string, targetSectionId: string) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
-        await flushPendingSave();
+        if (!(await ensureSavedBeforeAction())) return null;
+        if (!isSessionAlive(reqEpoch)) return null;
         const { page } = await notesApi.updatePage(pageId, { sectionId: targetSectionId });
+        if (!isSessionAlive(reqEpoch)) return null;
         await refreshGlobalMeta();
+        if (!isSessionAlive(reqEpoch)) return null;
         if (activeNotebookId) {
           const { sections: nextSecs } = await notesApi.listSections(activeNotebookId);
+          if (!isSessionAlive(reqEpoch)) return null;
           setSections(nextSecs);
         }
         if (activeSectionId) {
           const { pages: nextPages } = await notesApi.listPages(activeSectionId);
+          if (!isSessionAlive(reqEpoch)) return null;
           setPages(nextPages);
           if (activePageId === pageId && activeSectionId !== targetSectionId) {
             await loadPageDetail(nextPages[0]?.id ?? null);
           }
         }
-        onToast(`✦ 已移动至「${page.sectionName || '目标分区'}」`);
+        if (isSessionAlive(reqEpoch)) {
+          onToast(
+            i18n.t('workspace:toast.pageMoved', {
+              sectionName: page.sectionName || i18n.t('workspace:section.targetFallback'),
+            }),
+          );
+        }
         return page;
       } catch (err) {
-        reportError(err, '移动页面失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.movePage');
         return null;
       }
     },
-    [activeNotebookId, activeSectionId, activePageId, flushPendingSave, refreshGlobalMeta, loadPageDetail, onToast, reportError],
+    [activeNotebookId, activeSectionId, activePageId, ensureSavedBeforeAction, isSessionAlive, refreshGlobalMeta, loadPageDetail, onToast, reportError],
   );
 
   const softDeletePage = useCallback(
     async (pageId: string) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
-        await flushPendingSave();
+        if (!(await ensureSavedBeforeAction())) return false;
+        if (!isSessionAlive(reqEpoch)) return false;
         await notesApi.deletePage(pageId, false);
+        if (!isSessionAlive(reqEpoch)) return false;
         await refreshGlobalMeta();
+        if (!isSessionAlive(reqEpoch)) return false;
         if (activeNotebookId) {
           const { sections: nextSecs } = await notesApi.listSections(activeNotebookId);
+          if (!isSessionAlive(reqEpoch)) return false;
           setSections(nextSecs);
         }
         if (activeSectionId) {
           const { pages: nextPages } = await notesApi.listPages(activeSectionId);
+          if (!isSessionAlive(reqEpoch)) return false;
           setPages(nextPages);
           if (activePageId === pageId) {
             await loadPageDetail(nextPages[0]?.id ?? null);
@@ -672,68 +912,86 @@ export function useWorkspace(
           setActivePageId(null);
           setActivePage(null);
         }
-        onToast('已移至回收站');
+        if (isSessionAlive(reqEpoch)) {
+          onToast(i18n.t('workspace:toast.movedToTrash'));
+        }
         return true;
       } catch (err) {
-        reportError(err, '删除页面失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.deletePage');
         return false;
       }
     },
-    [activeNotebookId, activeSectionId, activePageId, flushPendingSave, refreshGlobalMeta, loadPageDetail, onToast, reportError],
+    [activeNotebookId, activeSectionId, activePageId, ensureSavedBeforeAction, isSessionAlive, refreshGlobalMeta, loadPageDetail, onToast, reportError],
   );
 
   const restorePage = useCallback(
     async (pageId: string) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
         const { page } = await notesApi.updatePage(pageId, { isDeleted: false });
+        if (!isSessionAlive(reqEpoch)) return null;
         await refreshGlobalMeta();
+        if (!isSessionAlive(reqEpoch)) return null;
         if (activeNotebookId) {
           const { sections: nextSecs } = await notesApi.listSections(activeNotebookId);
+          if (!isSessionAlive(reqEpoch)) return null;
           setSections(nextSecs);
         }
         if (activeSectionId === page.sectionId) {
           const { pages: nextPages } = await notesApi.listPages(activeSectionId);
+          if (!isSessionAlive(reqEpoch)) return null;
           setPages(nextPages);
         }
-        onToast(`✦ 已恢复「${page.title || '无标题页面'}」`);
+        onToast(
+          i18n.t('workspace:toast.pageRestored', {
+            title: page.title || i18n.t('workspace:page.untitled'),
+          }),
+        );
         return page;
       } catch (err) {
-        reportError(err, '恢复页面失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.restorePage');
         return null;
       }
     },
-    [activeNotebookId, activeSectionId, refreshGlobalMeta, onToast, reportError],
+    [activeNotebookId, activeSectionId, isSessionAlive, refreshGlobalMeta, onToast, reportError],
   );
 
   const permanentDeletePage = useCallback(
     async (pageId: string) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       try {
         await notesApi.deletePage(pageId, true);
+        if (!isSessionAlive(reqEpoch)) return false;
         await refreshGlobalMeta();
-        onToast('已彻底删除页面');
+        if (!isSessionAlive(reqEpoch)) return false;
+        onToast(i18n.t('workspace:toast.pageDeletedPermanently'));
         return true;
       } catch (err) {
-        reportError(err, '彻底删除失败');
+        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.permanentDeletePage');
         return false;
       }
     },
-    [refreshGlobalMeta, onToast, reportError],
+    [isSessionAlive, refreshGlobalMeta, onToast, reportError],
   );
 
   const emptyTrash = useCallback(async () => {
+    const reqEpoch = drainRef.current.getSessionEpoch();
     try {
       const res = await notesApi.emptyTrash();
+      if (!isSessionAlive(reqEpoch)) return false;
       await refreshGlobalMeta();
-      onToast(`已清空回收站（共 ${res.deletedCount} 页）`);
+      if (!isSessionAlive(reqEpoch)) return false;
+      onToast(i18n.t('workspace:toast.trashEmptied', { count: res.deletedCount }));
       return true;
     } catch (err) {
-      reportError(err, '清空回收站失败');
+      if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.emptyTrash');
       return false;
     }
-  }, [refreshGlobalMeta, onToast, reportError]);
+  }, [isSessionAlive, refreshGlobalMeta, onToast, reportError]);
 
   const reorderPages = useCallback(
     async (sectionId: string, orderedIds: string[]) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       // Optimistic local update for snappy drag-and-drop
       setPages((prev) => {
         const byId = new Map(prev.map((p) => [p.id, p]));
@@ -749,19 +1007,23 @@ export function useWorkspace(
       });
       try {
         const res = await notesApi.reorderPages(sectionId, orderedIds);
+        if (!isSessionAlive(reqEpoch)) return;
         setPages(res.pages);
       } catch (err) {
-        reportError(err, '调整页面顺序失败');
+        if (!isSessionAlive(reqEpoch)) return;
+        reportError(err, 'workspace:errors.reorderPages');
         const { pages: fresh } = await notesApi.listPages(sectionId).catch(() => ({ pages: [] }));
+        if (!isSessionAlive(reqEpoch)) return;
         setPages(fresh);
       }
     },
-    [reportError],
+    [isSessionAlive, reportError],
   );
 
   // ==================== Multi-device Realtime Sync (SSE) ====================
 
   const applyRemotePageDetail = useCallback((serverPage: PageDetail, notifyToast?: string) => {
+    pageBaseUpdatedAtRef.current.set(serverPage.id, serverPage.updatedAt);
     baseUpdatedAtRef.current = { pageId: serverPage.id, updatedAt: serverPage.updatedAt };
     setActivePage(serverPage);
     setPages((prev) =>
@@ -801,41 +1063,51 @@ export function useWorkspace(
   }, [onToast]);
 
   const syncSidebarQuietly = useCallback(async () => {
+    const syncEpoch = drainRef.current.getSessionEpoch();
     try {
       const { notebooks: nextNbs, allSections: nextAllSecs } = await refreshGlobalMeta();
+      if (!isSessionAlive(syncEpoch)) return;
       const curNbId = activeNotebookIdRef.current;
       const curSecId = activeSectionIdRef.current;
-      const draft = pendingDraftRef.current;
+      const pendingDrafts = drainRef.current.getAllPending();
+      const pendingByPageId = new Map(pendingDrafts.map((d) => [d.pageId, d]));
+      const hasDraft = pendingDrafts.length > 0;
 
       const nbStillExists = curNbId && nextNbs.some((n) => n.id === curNbId);
       if (nbStillExists) {
         const { sections: nextSecs } = await notesApi.listSections(curNbId);
+        if (!isSessionAlive(syncEpoch)) return;
         setSections(nextSecs);
         const secStillExists = curSecId && nextSecs.some((s) => s.id === curSecId);
         if (secStillExists) {
           const { pages: nextPages } = await notesApi.listPages(curSecId);
+          if (!isSessionAlive(syncEpoch)) return;
           setPages(
-            draft
-              ? nextPages.map((p) =>
-                  p.id === draft.pageId
+            hasDraft
+              ? nextPages.map((p) => {
+                  const d = pendingByPageId.get(p.id);
+                  return d
                     ? {
                         ...p,
-                        title: draft.title,
-                        preview: draft.contentText.replace(/\s+/g, ' ').trim().slice(0, 120),
+                        title: d.title,
+                        preview: d.contentText.replace(/\s+/g, ' ').trim().slice(0, 120),
                       }
-                    : p,
-                )
+                    : p;
+                })
               : nextPages,
           );
-        } else if (curSecId && !draft && !isEditorActive()) {
+        } else if (curSecId && !hasDraft && !isEditorActive()) {
           const fallbackSecId = nextSecs[0]?.id ?? null;
           setActiveSectionId(fallbackSecId);
           if (fallbackSecId) {
             const { pages: fallbackPages } = await notesApi.listPages(fallbackSecId);
+            if (!isSessionAlive(syncEpoch)) return;
             setPages(fallbackPages);
             const fallbackPageId = fallbackPages[0]?.id ?? null;
             if (fallbackPageId) {
               const { page } = await notesApi.getPage(fallbackPageId);
+              if (!isSessionAlive(syncEpoch)) return;
+              pageBaseUpdatedAtRef.current.set(page.id, page.updatedAt);
               baseUpdatedAtRef.current = { pageId: page.id, updatedAt: page.updatedAt };
               setActivePageId(page.id);
               setActivePage(page);
@@ -852,7 +1124,7 @@ export function useWorkspace(
             setActivePage(null);
           }
         }
-      } else if (curNbId && !draft && !isEditorActive()) {
+      } else if (curNbId && !hasDraft && !isEditorActive()) {
         const fallbackNbId = nextNbs[0]?.id ?? null;
         if (fallbackNbId) {
           await selectNotebook(fallbackNbId);
@@ -901,7 +1173,7 @@ export function useWorkspace(
     async (pageId: string, permanent?: boolean) => {
       if (activePageIdRef.current !== pageId) return;
       const hasLocalChanges =
-        pendingDraftRef.current !== null ||
+        drainRef.current.hasPending() ||
         syncStatusRef.current === 'dirty' ||
         syncStatusRef.current === 'saving' ||
         syncStatusRef.current === 'error';
@@ -922,20 +1194,27 @@ export function useWorkspace(
           detectedAt: Date.now(),
         });
         pushAppNotification({
-          title: '检测到页面在另一设备被删除',
-          body: `当前页面「${activePageRef.current?.title || '无标题页面'}」已在其他设备${permanent ? '彻底删除' : '移至回收站'}`,
+          titleKey: 'workspace:sync.remoteDeletedTitle',
+          bodyKey: permanent
+            ? 'workspace:sync.remoteDeletedBodyPermanent'
+            : 'workspace:sync.remoteDeletedBodyTrash',
+          bodyParams: { title: activePageRef.current?.title || i18n.t('workspace:page.untitled') },
           category: 'sync',
           severity: 'critical',
           dedupeKey: `sync:conflict-deleted:${pageId}`,
+          persist: false,
+          expectedUserId: sessionUserIdRef.current ?? undefined,
         });
         return;
       }
 
+      const reqEpoch = drainRef.current.getSessionEpoch();
       await syncSidebarQuietly();
-      if (activePageIdRef.current !== pageId) return;
+      if (!isSessionAlive(reqEpoch) || activePageIdRef.current !== pageId) return;
       const curSecId = activeSectionIdRef.current;
       if (curSecId) {
         const { pages: nextPages } = await notesApi.listPages(curSecId).catch(() => ({ pages: [] }));
+        if (!isSessionAlive(reqEpoch)) return;
         setPages(nextPages);
         const nextId = nextPages[0]?.id ?? null;
         if (nextId) {
@@ -950,13 +1229,20 @@ export function useWorkspace(
         setActivePageId(null);
         setActivePage(null);
       }
-      onToast(permanent ? '当前页面已在其他设备被彻底删除' : '当前页面已在其他设备移至回收站');
+      if (isSessionAlive(reqEpoch)) {
+        onToast(
+          permanent
+            ? i18n.t('workspace:sync.toastRemoteDeletedPermanent')
+            : i18n.t('workspace:sync.toastRemoteDeletedTrash'),
+        );
+      }
     },
-    [loadPageDetail, onToast, syncSidebarQuietly],
+    [isSessionAlive, loadPageDetail, onToast, syncSidebarQuietly],
   );
 
   const checkActivePageRemoteUpdate = useCallback(
     async (targetPageId?: string | null, hintUpdatedAt?: number) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
       const pageId = targetPageId ?? activePageIdRef.current;
       if (!pageId || activePageIdRef.current !== pageId) return;
 
@@ -973,14 +1259,15 @@ export function useWorkspace(
         const res = await notesApi.getPage(pageId);
         serverPage = res.page;
       } catch (err) {
+        if (!isSessionAlive(reqEpoch)) return;
         if (err instanceof ApiError && err.status === 404) {
           await handleRemoteActivePageDeleted(pageId, true);
         }
         return;
       }
 
-      // User may have switched pages while fetching
-      if (activePageIdRef.current !== pageId) return;
+      // User may have switched accounts or pages while fetching
+      if (!isSessionAlive(reqEpoch) || activePageIdRef.current !== pageId) return;
 
       if (serverPage.isDeleted) {
         await handleRemoteActivePageDeleted(pageId, false);
@@ -1003,6 +1290,7 @@ export function useWorkspace(
 
       if (!contentChanged) {
         // Only metadata (pin/section/updatedAt) changed — sync silently without interrupting
+        pageBaseUpdatedAtRef.current.set(serverPage.id, serverPage.updatedAt);
         baseUpdatedAtRef.current = { pageId: serverPage.id, updatedAt: serverPage.updatedAt };
         setActivePage((prev) =>
           prev && prev.id === serverPage.id
@@ -1021,7 +1309,7 @@ export function useWorkspace(
       }
 
       const hasLocalChanges =
-        pendingDraftRef.current !== null ||
+        drainRef.current.hasPending() ||
         syncStatusRef.current === 'dirty' ||
         syncStatusRef.current === 'saving' ||
         syncStatusRef.current === 'error';
@@ -1030,7 +1318,7 @@ export function useWorkspace(
         hasLocalChanges || isEditorActive() || remoteConflictRef.current !== null;
 
       if (!conservativeBlocked) {
-        applyRemotePageDetail(serverPage, '✦ 已实时同步其他设备的最新内容');
+        applyRemotePageDetail(serverPage, i18n.t('workspace:sync.toastRemoteSynced'));
         return;
       }
 
@@ -1047,17 +1335,21 @@ export function useWorkspace(
         detectedAt: Date.now(),
       }));
       pushAppNotification({
-        title: '检测到多端编辑冲突',
-        body: `页面「${serverPage.title || '无标题页面'}」在其他设备被修改，请确认处理方式`,
+        titleKey: 'notifications:items.syncConflictTitle',
+        bodyKey: 'workspace:sync.conflictModifiedBody',
+        bodyParams: { title: serverPage.title || i18n.t('workspace:page.untitled') },
         category: 'sync',
         severity: 'critical',
         dedupeKey: `sync:conflict:${serverPage.id}`,
+        persist: false,
+        expectedUserId: sessionUserIdRef.current ?? undefined,
       });
     },
-    [applyRemotePageDetail, handleRemoteActivePageDeleted],
+    [applyRemotePageDetail, handleRemoteActivePageDeleted, isSessionAlive],
   );
 
   const resolveConflictLoadRemote = useCallback(async () => {
+    const reqEpoch = drainRef.current.getSessionEpoch();
     const conflict = remoteConflictRef.current;
     if (!conflict) return;
 
@@ -1065,14 +1357,16 @@ export function useWorkspace(
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
     }
-    pendingDraftRef.current = null;
+    drainRef.current.clear(conflict.pageId);
     setRemoteConflict(null);
 
     if (conflict.kind === 'deleted') {
       await syncSidebarQuietly();
+      if (!isSessionAlive(reqEpoch)) return;
       const curSecId = activeSectionIdRef.current;
       if (curSecId) {
         const { pages: nextPages } = await notesApi.listPages(curSecId).catch(() => ({ pages: [] }));
+        if (!isSessionAlive(reqEpoch)) return;
         setPages(nextPages);
         const nextId = nextPages[0]?.id ?? null;
         if (nextId) {
@@ -1089,7 +1383,9 @@ export function useWorkspace(
         setActivePage(null);
         setSyncStatus('synced');
       }
-      onToast('已关闭被删除的页面');
+      if (isSessionAlive(reqEpoch)) {
+        onToast(i18n.t('workspace:sync.toastClosedDeleted'));
+      }
       return;
     }
 
@@ -1102,11 +1398,15 @@ export function useWorkspace(
       // fallback to conflict.serverPage
     }
 
-    if (latestPage && activePageIdRef.current === latestPage.id) {
-      applyRemotePageDetail(latestPage, '✦ 已加载其他设备的最新版本');
+    if (
+      isSessionAlive(reqEpoch) &&
+      latestPage &&
+      activePageIdRef.current === latestPage.id
+    ) {
+      applyRemotePageDetail(latestPage, i18n.t('workspace:sync.toastLoadedRemote'));
       scheduleSidebarRefresh();
     }
-  }, [applyRemotePageDetail, loadPageDetail, onToast, scheduleSidebarRefresh, syncSidebarQuietly]);
+  }, [applyRemotePageDetail, isSessionAlive, loadPageDetail, onToast, scheduleSidebarRefresh, syncSidebarQuietly]);
 
   const resolveConflictKeepLocal = useCallback(async () => {
     const conflict = remoteConflictRef.current;
@@ -1126,15 +1426,15 @@ export function useWorkspace(
     const cur = activePageRef.current;
     if (!cur || cur.id !== conflict.pageId) return;
 
-    pendingDraftRef.current = {
+    drainRef.current.enqueue({
       pageId: cur.id,
       title: cur.title,
       contentJson: cur.contentJson,
       contentText: cur.contentText,
-    };
-    await flushPendingSave({ force: true });
-    if (syncStatusRef.current === 'synced') {
-      onToast('✦ 已保留本地修改并覆盖云端');
+    });
+    const outcome = await flushPendingSave({ force: true });
+    if (outcome === 'saved') {
+      onToast(i18n.t('workspace:sync.toastKeptLocal'));
     }
   }, [flushPendingSave, onToast]);
 
@@ -1359,15 +1659,16 @@ export function useWorkspace(
         activeNotebookId && nbs.some((n) => n.id === activeNotebookId)
           ? activeNotebookId
           : (nbs[0]?.id ?? null);
+      activePageRef.current = null;
       await selectNotebook(targetNbId);
     } catch (err) {
-      reportError(err, '刷新工作台数据失败');
+      reportError(err, 'workspace:errors.refreshWorkspace');
     }
   }, [activeNotebookId, refreshGlobalMeta, selectNotebook, reportError]);
 
   const jumpToPage = useCallback(
     async (notebookId: string, sectionId: string, pageId: string) => {
-      await flushPendingSave();
+      if (!(await ensureSavedBeforeAction())) return;
       if (notebookId !== activeNotebookId) {
         await selectNotebook(notebookId, sectionId, pageId);
       } else if (sectionId !== activeSectionId) {
@@ -1376,7 +1677,7 @@ export function useWorkspace(
         await loadPageDetail(pageId);
       }
     },
-    [activeNotebookId, activeSectionId, flushPendingSave, selectNotebook, loadSectionPages, loadPageDetail],
+    [activeNotebookId, activeSectionId, ensureSavedBeforeAction, selectNotebook, loadSectionPages, loadPageDetail],
   );
 
   const activeNotebook = notebooks.find((n) => n.id === activeNotebookId) ?? null;
@@ -1401,6 +1702,7 @@ export function useWorkspace(
     attachmentRevision,
     remoteConflict,
     setEditorActive,
+    setInteractionLocked,
     resolveConflictLoadRemote,
     resolveConflictKeepLocal,
     selectNotebook,

@@ -1,6 +1,8 @@
 import { type FormEvent, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import type { AuthUser } from '@shared/types';
-import { ApiError, authApi } from '@client/api/client';
+import { authApi } from '@client/api/client';
+import { getErrorMessage } from '@client/i18n/errors';
 import { burstSparkles } from '@client/utils/effects';
 
 interface ForceChangePasswordModalProps {
@@ -14,6 +16,7 @@ export function ForceChangePasswordModal({
   onUpdated,
   onToast,
 }: ForceChangePasswordModalProps) {
+  const { t } = useTranslation('auth');
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -24,11 +27,11 @@ export function ForceChangePasswordModal({
     e.preventDefault();
     setError(null);
     if (newPassword.length < 8) {
-      setError('新密码长度至少为 8 位');
+      setError(t('forcePassword.errMin'));
       return;
     }
     if (newPassword !== confirmPassword) {
-      setError('两次输入的新密码不一致');
+      setError(t('forcePassword.errMismatch'));
       return;
     }
 
@@ -36,10 +39,10 @@ export function ForceChangePasswordModal({
     try {
       const res = await authApi.changePassword(currentPassword, newPassword);
       burstSparkles(null, softGlow);
-      onToast('✦ 密码修改成功，您的账号已受保护');
+      onToast(t('forcePassword.toastSuccess'));
       onUpdated(res.user);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '修改密码失败，请重试');
+      setError(getErrorMessage(err, 'auth:forcePassword.errFailed'));
     } finally {
       setLoading(false);
     }
@@ -52,9 +55,9 @@ export function ForceChangePasswordModal({
     >
       <div className="crystal-card w-full max-w-md rounded-3xl p-6 space-y-4 animate-crystal">
         <div>
-          <h3 className="text-base font-extrabold">首次登录请设置个人密码</h3>
+          <h3 className="text-base font-extrabold">{t('forcePassword.title')}</h3>
           <p className="text-xs mt-1 leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-            您的账号当前使用管理员分配的临时密码，请先修改为个人专属强密码后再继续使用。
+            {t('forcePassword.description')}
           </p>
         </div>
 
@@ -74,7 +77,7 @@ export function ForceChangePasswordModal({
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
             <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
-              临时密码（当前密码）
+              {t('forcePassword.currentLabel')}
             </label>
             <input
               type="password"
@@ -91,7 +94,7 @@ export function ForceChangePasswordModal({
           </div>
           <div>
             <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
-              新密码（至少 8 位）
+              {t('forcePassword.newLabel')}
             </label>
             <input
               type="password"
@@ -109,7 +112,7 @@ export function ForceChangePasswordModal({
           </div>
           <div>
             <label className="block text-xs font-semibold mb-1" style={{ color: 'var(--text-secondary)' }}>
-              确认新密码
+              {t('forcePassword.confirmLabel')}
             </label>
             <input
               type="password"
@@ -130,7 +133,7 @@ export function ForceChangePasswordModal({
             disabled={loading}
             className="btn-crystal w-full py-2.5 rounded-2xl text-sm font-semibold cursor-pointer mt-2"
           >
-            {loading ? '正在保存...' : '确认修改并进入工作台'}
+            {loading ? t('forcePassword.submitting') : t('forcePassword.submit')}
           </button>
         </form>
       </div>

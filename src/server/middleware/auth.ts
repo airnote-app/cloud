@@ -89,10 +89,14 @@ export function createCsrfMiddleware(deps: AppDeps): MiddlewareHandler<AppEnv> {
         try {
           const originHost = new URL(origin).host;
           if (originHost !== expectedHost) {
-            return jsonError(c, 403, 'CSRF_FORBIDDEN', '跨站请求已被安全策略拦截');
+            return jsonError(c, 403, 'CSRF_FORBIDDEN', 'Cross-origin request blocked by security policy', {
+              reason: 'cross_origin',
+            });
           }
         } catch {
-          return jsonError(c, 403, 'CSRF_FORBIDDEN', '无效的请求来源');
+          return jsonError(c, 403, 'CSRF_FORBIDDEN', 'Invalid request origin', {
+            reason: 'invalid_origin',
+          });
         }
       }
     }
@@ -105,7 +109,7 @@ export function createRequireAuth(deps: AppDeps): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const rawToken = getCookie(c, SESSION_COOKIE_NAME);
     if (!rawToken) {
-      return jsonError(c, 401, 'UNAUTHORIZED', '请先登录后再访问');
+      return jsonError(c, 401, 'UNAUTHORIZED', 'Authentication required');
     }
 
     const tokenHash = hashToken(rawToken);
@@ -113,7 +117,7 @@ export function createRequireAuth(deps: AppDeps): MiddlewareHandler<AppEnv> {
     const row = deps.db
       .prepare(
         `SELECT s.id AS session_id, s.expires_at,
-                u.id, u.username, u.display_name, u.password_hash, u.role, u.status,
+                u.id, u.username, u.display_name, u.password_hash, u.role, u.status, u.locale,
                 u.totp_secret_enc, u.totp_enabled, u.totp_last_step, u.must_change_password,
                 u.created_at, u.last_login_at
          FROM sessions s
@@ -124,19 +128,19 @@ export function createRequireAuth(deps: AppDeps): MiddlewareHandler<AppEnv> {
 
     if (!row) {
       clearSessionCookie(c, deps.config);
-      return jsonError(c, 401, 'SESSION_INVALID', '登录会话已失效，请重新登录');
+      return jsonError(c, 401, 'SESSION_INVALID', 'Session is invalid; please sign in again');
     }
 
     if (row.expires_at <= now) {
       deps.db.prepare('DELETE FROM sessions WHERE id = ?').run(row.session_id);
       clearSessionCookie(c, deps.config);
-      return jsonError(c, 401, 'SESSION_EXPIRED', '登录会话已过期，请重新登录');
+      return jsonError(c, 401, 'SESSION_EXPIRED', 'Session has expired; please sign in again');
     }
 
     if (row.status !== 'active') {
       deps.db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
       clearSessionCookie(c, deps.config);
-      return jsonError(c, 403, 'ACCOUNT_DISABLED', '该账号已被管理员停用');
+      return jsonError(c, 403, 'ACCOUNT_DISABLED', 'Account has been disabled by an administrator');
     }
 
     c.set('user', mapUserRow(row));

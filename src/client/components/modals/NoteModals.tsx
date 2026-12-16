@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from 'react';
+import { useTranslation } from 'react-i18next';
 import { GEM_COLORS, NOTEBOOK_ICONS, type NotebookItem, type SectionItem } from '@shared/types';
 
 interface NotebookDialogProps {
@@ -18,6 +19,7 @@ export function NotebookDialog({
   onSubmit,
   onDelete,
 }: NotebookDialogProps) {
+  const { t } = useTranslation(['workspace', 'common']);
   const [name, setName] = useState(initial?.name ?? '');
   const [icon, setIcon] = useState(initial?.icon ?? '💎');
   const [color, setColor] = useState(initial?.color ?? defaultColor);
@@ -48,7 +50,7 @@ export function NotebookDialog({
       >
         <div className="flex items-center justify-between">
           <h3 className="text-base font-extrabold">
-            {mode === 'create' ? '添加笔记本' : '编辑笔记本'}
+            {mode === 'create' ? t('workspace:notebook.add') : t('workspace:notebook.edit')}
           </h3>
           <button
             type="button"
@@ -63,7 +65,7 @@ export function NotebookDialog({
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-              笔记本名称
+              {t('workspace:notebook.nameLabel')}
             </label>
             <input
               type="text"
@@ -72,7 +74,7 @@ export function NotebookDialog({
               maxLength={80}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="例如：个人私密备忘 / 工作项目"
+              placeholder={t('workspace:notebook.namePlaceholder')}
               className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none"
               style={{
                 background: 'var(--glass-input)',
@@ -84,7 +86,7 @@ export function NotebookDialog({
 
           <div>
             <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-              图标
+              {t('workspace:notebook.iconLabel')}
             </label>
             <div className="grid grid-cols-5 gap-2">
               {NOTEBOOK_ICONS.map((ic) => (
@@ -106,7 +108,7 @@ export function NotebookDialog({
 
           <div>
             <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-              彩晶主题色
+              {t('workspace:notebook.colorLabel')}
             </label>
             <div className="flex flex-wrap gap-2.5">
               {GEM_COLORS.map((c) => (
@@ -114,7 +116,7 @@ export function NotebookDialog({
                   key={c}
                   type="button"
                   onClick={() => setColor(c)}
-                  aria-label={`颜色 ${c}`}
+                  aria-label={t('workspace:notebook.colorAria', { color: c })}
                   className="w-8 h-8 rounded-full gem-facet cursor-pointer transition-transform"
                   style={{
                     ['--gem-color' as string]: c,
@@ -140,7 +142,7 @@ export function NotebookDialog({
                   }}
                   className="px-3.5 py-2 rounded-2xl text-xs font-bold text-white bg-rose-500 cursor-pointer"
                 >
-                  确认彻底删除
+                  {t('workspace:notebook.confirmDelete')}
                 </button>
               ) : (
                 <button
@@ -149,7 +151,7 @@ export function NotebookDialog({
                   className="px-3.5 py-2 rounded-2xl text-xs font-semibold text-rose-500 cursor-pointer"
                   style={{ background: 'rgba(244, 63, 94, 0.10)' }}
                 >
-                  删除笔记本
+                  {t('workspace:notebook.delete')}
                 </button>
               )
             ) : (
@@ -162,14 +164,18 @@ export function NotebookDialog({
                 className="px-4 py-2 rounded-2xl text-xs font-semibold cursor-pointer"
                 style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
               >
-                取消
+                {t('common:actions.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={busy || !name.trim()}
                 className="btn-crystal px-5 py-2 rounded-2xl text-xs font-bold cursor-pointer"
               >
-                {busy ? '保存中...' : mode === 'create' ? '添加笔记本' : '保存更改'}
+                {busy
+                  ? t('common:actions.saving')
+                  : mode === 'create'
+                    ? t('workspace:notebook.add')
+                    : t('workspace:notebook.saveChanges')}
               </button>
             </div>
           </div>
@@ -198,6 +204,7 @@ export function SectionDialog({
   onSubmit,
   onDelete,
 }: SectionDialogProps) {
+  const { t } = useTranslation(['workspace', 'common']);
   const [name, setName] = useState(initial?.name ?? '');
   const [color, setColor] = useState(initial?.color ?? defaultColor);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -228,10 +235,10 @@ export function SectionDialog({
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-base font-extrabold">
-              {mode === 'create' ? '添加分区' : '编辑分区'}
+              {mode === 'create' ? t('workspace:section.add') : t('workspace:section.edit')}
             </h3>
             <p className="text-[11px] mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              所属笔记本：{notebookName}
+              {t('workspace:section.parentNotebook', { name: notebookName })}
             </p>
           </div>
           <button
@@ -247,7 +254,7 @@ export function SectionDialog({
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-              分区名称
+              {t('workspace:section.nameLabel')}
             </label>
             <input
               type="text"
@@ -256,7 +263,7 @@ export function SectionDialog({
               maxLength={80}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="例如：核心规划 / 周会纪要 / 灵感随笔"
+              placeholder={t('workspace:section.namePlaceholder')}
               className="w-full px-4 py-2.5 rounded-2xl text-[16px] sm:text-sm outline-none"
               style={{
                 background: 'var(--glass-input)',
@@ -268,7 +275,7 @@ export function SectionDialog({
 
           <div>
             <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-              宝石色标
+              {t('workspace:section.colorLabel')}
             </label>
             <div className="flex flex-wrap gap-2.5">
               {GEM_COLORS.map((c) => (
@@ -276,7 +283,7 @@ export function SectionDialog({
                   key={c}
                   type="button"
                   onClick={() => setColor(c)}
-                  aria-label={`颜色 ${c}`}
+                  aria-label={t('workspace:notebook.colorAria', { color: c })}
                   className="w-8 h-8 rounded-full gem-facet cursor-pointer transition-transform"
                   style={{
                     ['--gem-color' as string]: c,
@@ -302,7 +309,7 @@ export function SectionDialog({
                   }}
                   className="px-3.5 py-2 rounded-2xl text-xs font-bold text-white bg-rose-500 cursor-pointer"
                 >
-                  确认删除分区及页面
+                  {t('workspace:section.confirmDelete')}
                 </button>
               ) : (
                 <button
@@ -311,7 +318,7 @@ export function SectionDialog({
                   className="px-3.5 py-2 rounded-2xl text-xs font-semibold text-rose-500 cursor-pointer"
                   style={{ background: 'rgba(244, 63, 94, 0.10)' }}
                 >
-                  删除分区
+                  {t('workspace:section.delete')}
                 </button>
               )
             ) : (
@@ -324,14 +331,18 @@ export function SectionDialog({
                 className="px-4 py-2 rounded-2xl text-xs font-semibold cursor-pointer"
                 style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
               >
-                取消
+                {t('common:actions.cancel')}
               </button>
               <button
                 type="submit"
                 disabled={busy || !name.trim()}
                 className="btn-crystal px-5 py-2 rounded-2xl text-xs font-bold cursor-pointer"
               >
-                {busy ? '保存中...' : mode === 'create' ? '添加分区' : '保存更改'}
+                {busy
+                  ? t('common:actions.saving')
+                  : mode === 'create'
+                    ? t('workspace:section.add')
+                    : t('workspace:notebook.saveChanges')}
               </button>
             </div>
           </div>
@@ -358,6 +369,7 @@ export function MovePageModal({
   onClose,
   onSelectSection,
 }: MovePageModalProps) {
+  const { t } = useTranslation('workspace');
   const [busy, setBusy] = useState(false);
 
   return (
@@ -375,9 +387,9 @@ export function MovePageModal({
           style={{ borderBottom: '1px solid var(--border-soft)' }}
         >
           <div className="min-w-0 pr-2">
-            <h3 className="text-sm font-extrabold">移动到其他分区</h3>
+            <h3 className="text-sm font-extrabold">{t('page.moveTitle')}</h3>
             <p className="text-[11px] truncate mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              {pageTitle || '无标题页面'}
+              {pageTitle || t('page.untitled')}
             </p>
           </div>
           <button
@@ -427,7 +439,7 @@ export function MovePageModal({
                           <span className="text-xs font-bold truncate">{sec.name}</span>
                         </div>
                         <div className="text-[10px] mt-1 font-mono-num" style={{ color: 'var(--text-muted)' }}>
-                          {isCurrent ? '当前所在分区' : `${sec.pageCount} 页`}
+                          {isCurrent ? t('page.currentSection') : t('page.pageCount', { count: sec.pageCount })}
                         </div>
                       </button>
                     );

@@ -4,6 +4,7 @@ import {
   createSectionSchema,
   reorderIdsSchema,
   updateNotebookSchema,
+  validationErrorDetails,
 } from '../../shared/validators.js';
 import { type AppDeps, type AppEnv, emitWorkspaceEvent, jsonError } from '../context.js';
 import { createScopedDb } from '../db/scoped.js';
@@ -30,7 +31,8 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '笔记本参数不正确',
+        'Invalid notebook payload',
+        validationErrorDetails(parsed.error),
       );
     }
 
@@ -45,7 +47,9 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
     const body = await c.req.json().catch(() => null);
     const parsed = reorderIdsSchema.safeParse(body);
     if (!parsed.success) {
-      return jsonError(c, 400, 'VALIDATION_ERROR', '排序参数不正确');
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid reorder payload', {
+        reason: 'invalid_order',
+      });
     }
 
     const scoped = createScopedDb(deps.db, c.get('user').id);
@@ -63,14 +67,15 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '笔记本更新参数不正确',
+        'Invalid notebook update payload',
+        validationErrorDetails(parsed.error),
       );
     }
 
     const scoped = createScopedDb(deps.db, c.get('user').id);
     const updated = scoped.updateNotebook(c.req.param('id'), parsed.data);
     if (!updated) {
-      return jsonError(c, 404, 'NOT_FOUND', '笔记本不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Notebook not found', { reason: 'notebook' });
     }
     emitWorkspaceEvent(deps, c, 'notebook.changed', { notebookId: updated.id });
     return c.json({ notebook: updated });
@@ -94,7 +99,7 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
     const scoped = createScopedDb(deps.db, userId);
     const deleted = scoped.deleteNotebook(notebookId);
     if (!deleted) {
-      return jsonError(c, 404, 'NOT_FOUND', '笔记本不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Notebook not found', { reason: 'notebook' });
     }
     if (attachmentPaths.length > 0) {
       await deps.storage.deleteMany(userId, attachmentPaths);
@@ -108,7 +113,7 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
     const scoped = createScopedDb(deps.db, c.get('user').id);
     const sections = scoped.listSections(c.req.param('nbId'));
     if (!sections) {
-      return jsonError(c, 404, 'NOT_FOUND', '笔记本不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Notebook not found', { reason: 'notebook' });
     }
     return c.json({ sections });
   });
@@ -122,14 +127,15 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
         c,
         400,
         'VALIDATION_ERROR',
-        parsed.error.issues[0]?.message || '分区参数不正确',
+        'Invalid section payload',
+        validationErrorDetails(parsed.error),
       );
     }
 
     const scoped = createScopedDb(deps.db, c.get('user').id);
     const section = scoped.createSection(c.req.param('nbId'), parsed.data);
     if (!section) {
-      return jsonError(c, 404, 'NOT_FOUND', '目标笔记本不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Notebook not found', { reason: 'notebook' });
     }
     emitWorkspaceEvent(deps, c, 'section.changed', {
       sectionId: section.id,
@@ -143,14 +149,16 @@ export function createNotebookRoutes(deps: AppDeps): Hono<AppEnv> {
     const body = await c.req.json().catch(() => null);
     const parsed = reorderIdsSchema.safeParse(body);
     if (!parsed.success) {
-      return jsonError(c, 400, 'VALIDATION_ERROR', '排序参数不正确');
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid reorder payload', {
+        reason: 'invalid_order',
+      });
     }
 
     const notebookId = c.req.param('nbId');
     const scoped = createScopedDb(deps.db, c.get('user').id);
     const ok = scoped.reorderSections(notebookId, parsed.data.orderedIds);
     if (!ok) {
-      return jsonError(c, 404, 'NOT_FOUND', '笔记本不存在');
+      return jsonError(c, 404, 'NOT_FOUND', 'Notebook not found', { reason: 'notebook' });
     }
     emitWorkspaceEvent(deps, c, 'section.changed', { notebookId });
     return c.json({ ok: true, sections: scoped.listSections(notebookId) });
