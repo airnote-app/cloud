@@ -15,7 +15,7 @@
     <a href="https://github.com/airnote-app/cloud/releases" target="_blank">
       <img src="https://img.shields.io/github/v/release/airnote-app/cloud?logo=github&logoColor=white" alt="GitHub Release" />
     </a>
-    <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank">
+    <a href="./LICENSE">
       <img src="https://img.shields.io/badge/License-AGPL--3.0-blue" alt="License: AGPL-3.0" />
     </a>
   </p>
@@ -323,4 +323,4 @@ AirNote-Cloud
 
 ## 许可证
 
-本项目采用 [GNU AGPL-3.0](https://www.gnu.org/licenses/agpl-3.0.html) 开源许可证。
+本项目采用 [GNU AGPL-3.0](./LICENSE) 开源许可证。
