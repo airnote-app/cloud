@@ -8,7 +8,7 @@ export type NotificationSource = 'pake' | 'web' | 'airnote';
 export interface NotificationAction {
   label: string;
   labelKey?: string;
-  type: 'reveal_download';
+  type: 'reveal_download' | 'reload_app';
 }
 
 export interface AppNotificationItem {
@@ -95,6 +95,7 @@ let activeStorage: (Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage,
 let nativeSetAppBadge: ((count?: number) => Promise<void> | void) | null = null;
 let nativeClearAppBadge: (() => Promise<void> | void) | null = null;
 let activeWin: BridgeWindow | null = null;
+let reloadAppHandler: (() => Promise<void> | void) | null = null;
 
 function getDefaultStorage(): (Pick<Storage, 'getItem' | 'setItem'> & Partial<Pick<Storage, 'removeItem'>>) | null {
   try {
@@ -410,6 +411,33 @@ export function clearAllNotifications(): void {
   commit([], true);
 }
 
+export function registerReloadAppHandler(handler: (() => Promise<void> | void) | null): void {
+  reloadAppHandler = handler;
+}
+
+/**
+ * After the page reloads onto a newly deployed build, strip stale `reload_app`
+ * buttons from historical update notifications matching that build (or any older
+ * update notice once the build is active) so users do not see an outdated CTA.
+ */
+export function reconcileAppliedAppUpdate(currentBuildId: string): void {
+  if (!currentBuildId || currentBuildId === 'dev') return;
+  hydrateIfNeeded();
+  const targetDedupeKey = `app-update:${currentBuildId}`;
+  let changed = false;
+  const next = items.map((item) => {
+    if (item.action?.type === 'reload_app' && item.dedupeKey === targetDedupeKey) {
+      changed = true;
+      const { action: _removed, ...rest } = item;
+      return rest;
+    }
+    return item;
+  });
+  if (changed) {
+    commit(next, false);
+  }
+}
+
 export async function runNotificationAction(action: NotificationAction): Promise<boolean> {
   if (action.type === 'reveal_download') {
     const invoke = activeWin?.__PAKE_NATIVE__?.core?.invoke;
@@ -420,6 +448,20 @@ export async function runNotificationAction(action: NotificationAction): Promise
       } catch {
         return false;
       }
+    }
+  }
+  if (action.type === 'reload_app') {
+    if (reloadAppHandler) {
+      try {
+        await reloadAppHandler();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    if (typeof window !== 'undefined' && window.location) {
+      window.location.reload();
+      return true;
     }
   }
   return false;
@@ -704,4 +746,5 @@ export function __resetNotificationsForTest(): void {
   nativeSetAppBadge = null;
   nativeClearAppBadge = null;
   activeWin = null;
+  reloadAppHandler = null;
 }

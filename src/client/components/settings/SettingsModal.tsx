@@ -8,9 +8,11 @@ import {
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import { RefreshCw, Sparkles } from 'lucide-react';
 import { LOCALE_OPTIONS, type LocalePreference } from '@shared/locales';
 import type {
   AdminUserItem,
+  AppVersionManifest,
   AuditLogItem,
   AuthUser,
   BackupVolumesRequiredDetails,
@@ -34,12 +36,17 @@ interface SettingsModalProps {
   theme: ThemeMode;
   resolvedTheme: ResolvedTheme;
   softGlow: boolean;
+  availableUpdate: AppVersionManifest | null;
+  checkingUpdate: boolean;
+  reloadingApp: boolean;
   onSetTheme: (next: ThemeMode, evt?: MouseEvent) => void;
   onSetSoftGlow: (next: boolean, evt?: MouseEvent) => void;
   onUpdateLocale: (next: LocalePreference) => Promise<void>;
   onUserUpdated: (user: AuthUser) => void;
   onDataImported: () => Promise<void>;
   onRequireRelogin: (message: string) => void;
+  onCheckUpdate: () => Promise<void>;
+  onRefreshApp: () => void;
   onClose: () => void;
   onToast: (message: string) => void;
 }
@@ -49,12 +56,17 @@ export function SettingsModal({
   theme,
   resolvedTheme,
   softGlow,
+  availableUpdate,
+  checkingUpdate,
+  reloadingApp,
   onSetTheme,
   onSetSoftGlow,
   onUpdateLocale,
   onUserUpdated,
   onDataImported,
   onRequireRelogin,
+  onCheckUpdate,
+  onRefreshApp,
   onClose,
   onToast,
 }: SettingsModalProps) {
@@ -1666,15 +1678,83 @@ export function SettingsModal({
           {tab === 'about' && (
             <div className="py-4 flex flex-col items-center text-center space-y-4 animate-crystal">
               <BrandLogo size="lg" />
-              <div className="space-y-1">
+              <div className="space-y-2">
                 <h4 className="text-lg font-extrabold tracking-tight">AirNote</h4>
-                <div
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold font-mono-num"
-                  style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
-                >
-                  {t('settings:about.versionBadge', { version: __APP_VERSION__ })}
+                <div className="flex items-center justify-center gap-2 flex-wrap">
+                  <div
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold font-mono-num"
+                    style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
+                  >
+                    {t('settings:about.versionBadge', { version: __APP_VERSION__ })}
+                  </div>
+                  {!availableUpdate && (
+                    <button
+                      type="button"
+                      disabled={checkingUpdate}
+                      onClick={() => void onCheckUpdate()}
+                      className="inline-flex items-center gap-1.5 min-h-[30px] px-3 py-1 rounded-full text-xs font-semibold cursor-pointer transition-colors disabled:opacity-60"
+                      style={{
+                        background: 'var(--glass-subtle)',
+                        border: '1px solid var(--border-soft)',
+                        color: 'var(--text-secondary)',
+                      }}
+                    >
+                      <RefreshCw className={`w-3 h-3 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                      <span>
+                        {checkingUpdate
+                          ? t('settings:about.checkingUpdate')
+                          : t('settings:about.checkUpdate')}
+                      </span>
+                    </button>
+                  )}
                 </div>
               </div>
+
+              {availableUpdate && (
+                <div
+                  className="w-full max-w-md px-4 py-3 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 text-left"
+                  style={{
+                    background: 'var(--callout-bg)',
+                    border: '1px solid var(--callout-border)',
+                  }}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0"
+                      style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
+                      aria-hidden="true"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <div
+                        className="text-xs font-bold"
+                        style={{ color: 'var(--text-primary)' }}
+                      >
+                        {availableUpdate.version !== __APP_VERSION__
+                          ? t('settings:about.updateAvailableVersion', {
+                              version: availableUpdate.version,
+                            })
+                          : t('settings:about.updateAvailableBuild')}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={reloadingApp}
+                    onClick={onRefreshApp}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[36px] px-3.5 py-1.5 rounded-xl text-xs font-bold text-white cursor-pointer shrink-0 disabled:opacity-65"
+                    style={{ background: 'var(--brand-grad)', boxShadow: 'var(--btn-glow)' }}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${reloadingApp ? 'animate-spin' : ''}`} />
+                    <span>
+                      {reloadingApp
+                        ? t('common:update.refreshing')
+                        : t('settings:about.refreshToUpdate')}
+                    </span>
+                  </button>
+                </div>
+              )}
               <p
                 className="text-xs leading-relaxed max-w-md"
                 style={{ color: 'var(--text-secondary)' }}

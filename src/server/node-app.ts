@@ -34,7 +34,13 @@ export class LocalDesktopReleaseProvider implements DesktopReleaseProvider {
 }
 
 export type NodeAppDeps = Omit<AppDeps, 'storage' | 'passwordHasher'> &
-  Partial<Pick<AppDeps, 'storage' | 'passwordHasher'>>;
+  Partial<Pick<AppDeps, 'storage' | 'passwordHasher'>> & {
+    /** Optional override for static client assets directory (defaults to dist/client) */
+    clientDistDir?: string;
+  };
+
+const NO_STORE_CACHE_CONTROL = 'no-cache, no-store, must-revalidate';
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
 /**
  * Node / Docker 单进程应用：装配 Node 适配器（本地磁盘附件、Argon2、本地 .dmg），
@@ -50,10 +56,31 @@ export function createNodeApp(deps: NodeAppDeps) {
   });
 
   // Production static asset hosting (single-process mode)
-  const clientDistDir = path.resolve(process.cwd(), 'dist/client');
+  const clientDistDir = deps.clientDistDir
+    ? path.resolve(deps.clientDistDir)
+    : path.resolve(process.cwd(), 'dist/client');
   if (fs.existsSync(clientDistDir)) {
-    app.use('/*', serveStatic({ root: './dist/client' }));
+    // Do not expose Cloudflare Pages/Workers _headers config file in Node mode
+    app.all('/_headers', (c) => c.notFound());
+
+    app.use('/*', async (c, next) => {
+      if (c.req.path === '/api' || c.req.path.startsWith('/api/')) {
+        return next();
+      }
+      await next();
+      const pathname = c.req.path;
+      if (pathname === '/' || pathname === '/index.html' || pathname === '/version.json') {
+        c.header('Cache-Control', NO_STORE_CACHE_CONTROL);
+        c.header('Pragma', 'no-cache');
+      } else if (pathname.startsWith('/assets/') && c.res.status >= 200 && c.res.status < 300) {
+        c.header('Cache-Control', IMMUTABLE_CACHE_CONTROL);
+      }
+    });
+
+    app.use('/*', serveStatic({ root: clientDistDir }));
     app.get('*', (c) => {
+      c.header('Cache-Control', NO_STORE_CACHE_CONTROL);
+      c.header('Pragma', 'no-cache');
       const indexHtml = fs.readFileSync(path.join(clientDistDir, 'index.html'), 'utf8');
       return c.html(indexHtml);
     });

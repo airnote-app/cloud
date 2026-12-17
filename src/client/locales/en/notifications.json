@@ -44,7 +44,12 @@
     "backupImportFailedTitle": "Backup import failed",
     "markdownExportedTitle": "Markdown exported",
     "markdownExportFailedTitle": "Markdown export failed",
-    "markdownExportFailedBody": "Could not generate or download the Markdown file. Please try again."
+    "markdownExportFailedBody": "Could not generate or download the Markdown file. Please try again.",
+    "appUpdateVersionTitle": "New version v{{version}} available",
+    "appUpdateVersionBody": "You are on v{{current}}. Refresh to update to v{{version}}.",
+    "appUpdateBuildTitle": "A new update is live",
+    "appUpdateBuildBody": "A newer build has been deployed. Refresh the page to load it.",
+    "refreshNow": "Refresh now"
   },
   "conflict": {
     "titleDeleted": "Page deleted on another device",

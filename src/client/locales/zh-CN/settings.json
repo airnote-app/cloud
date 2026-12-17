@@ -41,6 +41,12 @@
     "securityLabel": "安全隔离",
     "securityValue": "独立账号隔离 · TOTP 2FA",
     "backupFormatLabel": "备份格式",
-    "backupFormatValue": ".airnote / Markdown"
+    "backupFormatValue": ".airnote / Markdown",
+    "checkUpdate": "检查更新",
+    "checkingUpdate": "正在检查更新...",
+    "upToDate": "当前已是最新版本",
+    "updateAvailableVersion": "检测到新版本 v{{version}}",
+    "updateAvailableBuild": "检测到云端已部署新构建",
+    "refreshToUpdate": "立即刷新更新"
   }
 }

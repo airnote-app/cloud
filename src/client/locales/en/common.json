@@ -51,5 +51,17 @@
     "followBrowserDesc": "Automatically match your browser language",
     "zhCN": "简体中文",
     "en": "English"
+  },
+  "update": {
+    "titleVersion": "New version v{{version}} available",
+    "descVersion": "You are on v{{current}}. Refresh to get the latest improvements—unsaved notes will be saved first.",
+    "titleBuild": "A new update is live",
+    "descBuild": "Refresh the page to load the latest build. Any unsaved notes will be saved first.",
+    "refreshNow": "Refresh now",
+    "refreshing": "Saving & refreshing...",
+    "later": "Later",
+    "saveFailedBeforeReload": "Could not save your latest edits or resolve a conflict. Refresh was cancelled to protect your changes.",
+    "toastUpToDate": "You're up to date on v{{version}}",
+    "toastCheckFailed": "Could not check for updates. Please try again later."
   }
 }

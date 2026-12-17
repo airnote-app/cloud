@@ -41,6 +41,12 @@
     "securityLabel": "Security",
     "securityValue": "Per-user isolation · TOTP 2FA",
     "backupFormatLabel": "Backup format",
-    "backupFormatValue": ".airnote / Markdown"
+    "backupFormatValue": ".airnote / Markdown",
+    "checkUpdate": "Check for updates",
+    "checkingUpdate": "Checking...",
+    "upToDate": "You are up to date",
+    "updateAvailableVersion": "New version v{{version}} is available",
+    "updateAvailableBuild": "A newer cloud build is available",
+    "refreshToUpdate": "Refresh to update"
   }
 }

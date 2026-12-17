@@ -397,4 +397,15 @@ describe('Cloudflare Durable Object runtime (real workerd + SQLite DO)', () => {
       expect(new Uint8Array(await dl.arrayBuffer())).toEqual(blobs[i]);
     }
   });
+
+  it('serves static /version.json from Cloudflare Assets with no-store headers', async () => {
+    const res = await api('/version.json');
+    expect(res.status).toBe(200);
+    expect(res.headers.get('cache-control')).toContain('no-store');
+    const manifest = await res.json<{ version: string; buildId: string; builtAt?: number }>();
+    expect(typeof manifest.version).toBe('string');
+    expect(manifest.version.length).toBeGreaterThan(0);
+    expect(typeof manifest.buildId).toBe('string');
+    expect(manifest.buildId.length).toBeGreaterThan(0);
+  });
 });

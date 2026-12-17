@@ -1,7 +1,12 @@
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { LocalePreference } from '@shared/locales';
-import type { AuthUser, PortalInfoResponse, SearchResultItem } from '@shared/types';
+import type {
+  AppVersionManifest,
+  AuthUser,
+  PortalInfoResponse,
+  SearchResultItem,
+} from '@shared/types';
 import { authApi, portalApi } from '@client/api/client';
 import i18n, {
   applyLocalePreference,
@@ -14,9 +19,21 @@ import { DesktopWorkspace } from '@client/components/desktop/DesktopWorkspace';
 import { RemoteConflictModal } from '@client/components/modals/RemoteConflictModal';
 import { type MobileScreen, MobileWorkspace } from '@client/components/mobile/MobileWorkspace';
 import { QuickSearchModal } from '@client/components/search/QuickSearchModal';
+import { UpdateBanner } from '@client/components/notifications/UpdateBanner';
 import { ForceChangePasswordModal } from '@client/components/security/ForceChangePasswordModal';
 import { SettingsModal } from '@client/components/settings/SettingsModal';
-import { setNotificationUser } from '@client/stores/notifications';
+import {
+  checkForAppUpdate,
+  dismissAvailableUpdate,
+  startAppVersionMonitor,
+  syncAppUpdateNotificationForCurrentUser,
+  useAppUpdate,
+} from '@client/stores/appVersion';
+import {
+  reconcileAppliedAppUpdate,
+  registerReloadAppHandler,
+  setNotificationUser,
+} from '@client/stores/notifications';
 import { useWorkspace } from '@client/stores/useWorkspace';
 import { createSerializedPreferenceController } from '@client/utils/asyncGuards';
 import {
@@ -40,12 +57,18 @@ interface AuthenticatedWorkspaceShellProps {
   theme: ThemeMode;
   resolvedTheme: ResolvedTheme;
   softGlow: boolean;
+  availableUpdate: AppVersionManifest | null;
+  checkingUpdate: boolean;
+  reloadingApp: boolean;
   onSetTheme: (next: ThemeMode, evt?: MouseEvent) => void;
   onSetSoftGlow: (next: boolean, evt?: MouseEvent) => void;
   onUpdateLocale: (next: LocalePreference) => Promise<void>;
   onUserUpdated: (updated: AuthUser) => void;
   onCompleteLogout: () => Promise<void>;
   onRequireRelogin: (message: string) => void;
+  onCheckUpdate: () => Promise<void>;
+  onRefreshApp: () => void;
+  onRegisterBeforeReload: (guard: (() => Promise<boolean>) | null) => void;
   onToast: (message: string) => void;
 }
 
@@ -55,12 +78,18 @@ function AuthenticatedWorkspaceShell({
   theme,
   resolvedTheme,
   softGlow,
+  availableUpdate,
+  checkingUpdate,
+  reloadingApp,
   onSetTheme,
   onSetSoftGlow,
   onUpdateLocale,
   onUserUpdated,
   onCompleteLogout,
   onRequireRelogin,
+  onCheckUpdate,
+  onRefreshApp,
+  onRegisterBeforeReload,
   onToast,
 }: AuthenticatedWorkspaceShellProps) {
   const { t } = useTranslation('common');
@@ -74,15 +103,42 @@ function AuthenticatedWorkspaceShell({
     onRequireRelogin(t('status.sessionExpiredSignedOut'));
   }, [onRequireRelogin, t]);
 
+  const handleServerReconnected = useCallback(() => {
+    void checkForAppUpdate({ force: true });
+  }, []);
+
   const workspace = useWorkspace(
     user.id,
     onToast,
     portalInfo?.realtimeTransport ?? 'sse',
     {
-      interactionLocked: loggingOut,
+      interactionLocked: loggingOut || reloadingApp,
       onSessionExpired: handleSessionExpired,
+      onServerReconnected: handleServerReconnected,
     },
   );
+
+  const remoteConflictRef = useRef(workspace.remoteConflict);
+  remoteConflictRef.current = workspace.remoteConflict;
+
+  useEffect(() => {
+    const guard = async (): Promise<boolean> => {
+      if (remoteConflictRef.current) {
+        onToast(t('update.saveFailedBeforeReload'));
+        return false;
+      }
+      const outcome = await workspace.flushPendingSave({ silentAuthExpired: true });
+      if (outcome !== 'saved' || remoteConflictRef.current) {
+        onToast(t('update.saveFailedBeforeReload'));
+        return false;
+      }
+      return true;
+    };
+    onRegisterBeforeReload(guard);
+    return () => {
+      onRegisterBeforeReload(null);
+    };
+  }, [onRegisterBeforeReload, onToast, t, workspace.flushPendingSave]);
 
   // Global keyboard shortcuts: ⌘K / Ctrl+K for search, Escape to close modals
   useEffect(() => {
@@ -195,12 +251,17 @@ function AuthenticatedWorkspaceShell({
           theme={theme}
           resolvedTheme={resolvedTheme}
           softGlow={softGlow}
+          availableUpdate={availableUpdate}
+          checkingUpdate={checkingUpdate}
+          reloadingApp={reloadingApp}
           onSetTheme={onSetTheme}
           onSetSoftGlow={onSetSoftGlow}
           onUpdateLocale={onUpdateLocale}
           onUserUpdated={onUserUpdated}
           onDataImported={() => workspace.reloadAll()}
           onRequireRelogin={onRequireRelogin}
+          onCheckUpdate={onCheckUpdate}
+          onRefreshApp={onRefreshApp}
           onClose={() => setSettingsOpen(false)}
           onToast={onToast}
         />
@@ -231,6 +292,10 @@ export function App() {
   );
 
   const [toast, setToast] = useState<string | null>(null);
+  const [reloadingApp, setReloadingApp] = useState(false);
+  const reloadingAppRef = useRef(false);
+  const beforeReloadGuardRef = useRef<(() => Promise<boolean>) | null>(null);
+  const appUpdate = useAppUpdate();
   const authSessionEpochRef = useRef(0);
   const localeCtrlRef = useRef(createSerializedPreferenceController<LocalePreference>());
   const committedStoredLocaleRef = useRef<LocalePreference>(getStoredLocale());
@@ -238,6 +303,51 @@ export function App() {
   const showToast = useCallback((message: string) => {
     setToast(message);
   }, []);
+
+  const registerBeforeReload = useCallback((guard: (() => Promise<boolean>) | null) => {
+    beforeReloadGuardRef.current = guard;
+  }, []);
+
+  const handleRefreshApp = useCallback(async () => {
+    if (reloadingAppRef.current) return;
+    reloadingAppRef.current = true;
+    setReloadingApp(true);
+    try {
+      const guard = beforeReloadGuardRef.current;
+      if (guard) {
+        const canReload = await guard();
+        if (!canReload) {
+          reloadingAppRef.current = false;
+          setReloadingApp(false);
+          return;
+        }
+      }
+      window.location.reload();
+    } catch {
+      reloadingAppRef.current = false;
+      setReloadingApp(false);
+    }
+  }, []);
+
+  const handleCheckUpdate = useCallback(async () => {
+    const result = await checkForAppUpdate({ force: true, manual: true });
+    if (result.status === 'up-to-date') {
+      showToast(t('update.toastUpToDate', { version: appUpdate.currentVersion }));
+    } else if (result.status === 'error') {
+      showToast(t('update.toastCheckFailed'));
+    }
+  }, [appUpdate.currentVersion, showToast, t]);
+
+  useEffect(() => {
+    return startAppVersionMonitor();
+  }, []);
+
+  useEffect(() => {
+    registerReloadAppHandler(handleRefreshApp);
+    return () => {
+      registerReloadAppHandler(null);
+    };
+  }, [handleRefreshApp]);
 
   useEffect(() => {
     return subscribeSystemTheme(setSystemTheme);
@@ -260,10 +370,12 @@ export function App() {
   useEffect(() => {
     setNotificationUser(user?.id ?? null);
     if (user) {
+      reconcileAppliedAppUpdate(appUpdate.currentBuildId);
+      syncAppUpdateNotificationForCurrentUser();
       localeCtrlRef.current.setCommitted(user.locale);
       committedStoredLocaleRef.current = user.locale ?? getStoredLocale();
     }
-  }, [user?.id]);
+  }, [user?.id, appUpdate.currentBuildId]);
 
   useEffect(() => {
     let active = true;
@@ -477,20 +589,42 @@ export function App() {
           theme={theme}
           resolvedTheme={resolvedTheme}
           softGlow={softGlow}
+          availableUpdate={appUpdate.availableUpdate}
+          checkingUpdate={appUpdate.checking}
+          reloadingApp={reloadingApp}
           onSetTheme={handleSetTheme}
           onSetSoftGlow={handleSetSoftGlow}
           onUpdateLocale={handleUpdateLocale}
           onUserUpdated={handleUserUpdated}
           onCompleteLogout={handleCompleteLogout}
           onRequireRelogin={handleRequireRelogin}
+          onCheckUpdate={handleCheckUpdate}
+          onRefreshApp={() => void handleRefreshApp()}
+          onRegisterBeforeReload={registerBeforeReload}
           onToast={showToast}
         />
       )}
 
+      {appUpdate.availableUpdate &&
+        appUpdate.dismissedBuildId !== appUpdate.availableUpdate.buildId && (
+          <UpdateBanner
+            currentVersion={appUpdate.currentVersion}
+            availableUpdate={appUpdate.availableUpdate}
+            reloading={reloadingApp}
+            onRefresh={() => void handleRefreshApp()}
+            onDismiss={dismissAvailableUpdate}
+          />
+        )}
+
       {/* Toast */}
       {toast && (
         <div
-          className="fixed bottom-6 right-6 z-50 px-4 py-2.5 rounded-2xl text-xs font-semibold text-white animate-crystal"
+          className={`fixed right-6 z-50 px-4 py-2.5 rounded-2xl text-xs font-semibold text-white animate-crystal ${
+            appUpdate.availableUpdate &&
+            appUpdate.dismissedBuildId !== appUpdate.availableUpdate.buildId
+              ? 'bottom-6 md:bottom-36'
+              : 'bottom-6'
+          }`}
           style={{
             background: 'linear-gradient(135deg, rgba(30, 41, 82, 0.94), rgba(79, 70, 229, 0.94))',
             border: '1px solid rgba(255, 255, 255, 0.28)',

@@ -51,5 +51,17 @@
     "followBrowserDesc": "自动匹配当前浏览器语言",
     "zhCN": "简体中文",
     "en": "English"
+  },
+  "update": {
+    "titleVersion": "发现新版本 v{{version}}",
+    "descVersion": "当前版本为 v{{current}}，刷新页面即可使用最新功能与修复，未保存笔记会先自动保存。",
+    "titleBuild": "云端已部署新更新",
+    "descBuild": "刷新页面即可同步最新构建内容，未保存笔记会先自动保存。",
+    "refreshNow": "立即刷新",
+    "refreshing": "正在保存并刷新...",
+    "later": "稍后",
+    "saveFailedBeforeReload": "当前笔记尚未保存成功或存在冲突，已暂缓刷新以防丢失修改，请处理后再试",
+    "toastUpToDate": "当前已是最新版本 v{{version}}",
+    "toastCheckFailed": "检查更新失败，请稍后重试"
   }
 }

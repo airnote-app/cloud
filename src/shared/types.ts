@@ -209,6 +209,12 @@ export interface SearchResultItem {
   updatedAt: number;
 }
 
+export interface AppVersionManifest {
+  version: string;
+  buildId: string;
+  builtAt?: number;
+}
+
 export interface PortalInfoResponse {
   initialized: boolean;
   desktopClient: {

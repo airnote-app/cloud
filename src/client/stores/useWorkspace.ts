@@ -59,6 +59,7 @@ export function useWorkspace(
   options?: {
     interactionLocked?: boolean;
     onSessionExpired?: () => void;
+    onServerReconnected?: () => void;
   },
 ) {
   const enabled = Boolean(sessionUserId);
@@ -102,6 +103,8 @@ export function useWorkspace(
   }, []);
   const onSessionExpiredRef = useRef(options?.onSessionExpired);
   onSessionExpiredRef.current = options?.onSessionExpired;
+  const onServerReconnectedRef = useRef(options?.onServerReconnected);
+  onServerReconnectedRef.current = options?.onServerReconnected;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1457,6 +1460,7 @@ export function useWorkspace(
       if (hasConnectedOnce && needsCatchUp) {
         needsCatchUp = false;
         catchUp();
+        onServerReconnectedRef.current?.();
       }
       hasConnectedOnce = true;
     };

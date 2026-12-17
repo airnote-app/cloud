@@ -44,7 +44,12 @@
     "backupImportFailedTitle": "导入备份失败",
     "markdownExportedTitle": "已导出 Markdown",
     "markdownExportFailedTitle": "导出 Markdown 失败",
-    "markdownExportFailedBody": "生成或下载页面 Markdown 文件时出错，请重试"
+    "markdownExportFailedBody": "生成或下载页面 Markdown 文件时出错，请重试",
+    "appUpdateVersionTitle": "发现新版本 v{{version}}",
+    "appUpdateVersionBody": "当前版本为 v{{current}}，点击刷新页面即可升级至 v{{version}}",
+    "appUpdateBuildTitle": "云端已部署新更新",
+    "appUpdateBuildBody": "云端已发布新构建，点击刷新页面即可加载最新版本",
+    "refreshNow": "立即刷新"
   },
   "conflict": {
     "titleDeleted": "当前页面已在其他设备被删除",
