@@ -20,9 +20,9 @@
     </a>
   </p>
   <p>
-    <a href="https://ainote.uk/cloud/">官方网站</a> ·
-    <a href="https://ainote.uk/deploy/cloudflare/">Cloudflare 部署指南</a> ·
-    <a href="https://ainote.uk/compare/">版本对比</a> ·
+    <a href="https://airnote.uk/cloud/">官方网站</a> ·
+    <a href="https://airnote.uk/deploy/cloudflare/">Cloudflare 部署指南</a> ·
+    <a href="https://airnote.uk/compare/">版本对比</a> ·
     <a href="./README.md">English</a> | <strong>简体中文</strong>
   </p>
 </div>
@@ -37,7 +37,7 @@
 | :--- | :--- | :--- |
 | **AirNote Cloud（本仓库 · 私有云端版）** | [airnote-app/cloud](https://github.com/airnote-app/cloud) | 自托管 Web（Cloudflare Workers / Docker / Node.js）+ 可选 Pake 桌面端（`AirNote Cloud.app`） |
 | **AirNote Personal（单机个人离线版）** | [airnote-app/personal](https://github.com/airnote-app/personal) | 纯离线 macOS 桌面应用，本地 SQLite + Touch ID 应用锁，支持单向导入单用户 Cloud 单文件 `.airnote` 备份并同机共存 |
-| **AirNote 官方网站** | [airnote-app/site](https://github.com/airnote-app/site) | 产品总览、实时交互预览、选型自测与部署指南：[ainote.uk](https://ainote.uk/) |
+| **AirNote 官方网站** | [airnote-app/site](https://github.com/airnote-app/site) | 产品总览、实时交互预览、选型自测与部署指南：[airnote.uk](https://airnote.uk/) |
 
 ## 界面展示
 

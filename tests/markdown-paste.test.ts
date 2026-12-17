@@ -127,7 +127,7 @@ describe('parseMarkdownToTipTap conversion', () => {
       '# 标题一',
       '#### 标题四降级为三',
       '',
-      '包含 **加粗**、*斜体*、~~删除线~~、==荧光高亮==、<u>下划线</u>、`const a = 1 < 2` 和 [AirNote](https://ainote.uk)。',
+      '包含 **加粗**、*斜体*、~~删除线~~、==荧光高亮==、<u>下划线</u>、`const a = 1 < 2` 和 [AirNote](https://airnote.uk)。',
     ].join('\n');
 
     const parsed = parseMarkdownToTipTap(md);
@@ -146,7 +146,7 @@ describe('parseMarkdownToTipTap conversion', () => {
     expect(serialized).toContain('"type":"underline"');
     expect(serialized).toContain('"type":"code"');
     expect(serialized).toContain('const a = 1 < 2');
-    expect(serialized).toContain('https://ainote.uk');
+    expect(serialized).toContain('https://airnote.uk');
   });
 
   it('returns inline mode for a single formatted paragraph so mid-sentence paste stays inline', () => {

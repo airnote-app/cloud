@@ -20,9 +20,9 @@
     </a>
   </p>
   <p>
-    <a href="https://ainote.uk/en/cloud/">Website</a> ·
-    <a href="https://ainote.uk/en/deploy/cloudflare/">Cloudflare Guide</a> ·
-    <a href="https://ainote.uk/en/compare/">Compare</a> ·
+    <a href="https://airnote.uk/en/cloud/">Website</a> ·
+    <a href="https://airnote.uk/en/deploy/cloudflare/">Cloudflare Guide</a> ·
+    <a href="https://airnote.uk/en/compare/">Compare</a> ·
     <strong>English</strong> | <a href="./README-zh.md">简体中文</a>
   </p>
 </div>
@@ -37,7 +37,7 @@
 | :--- | :--- | :--- |
 | **AirNote Cloud** *(this repo)* | [airnote-app/cloud](https://github.com/airnote-app/cloud) | Self-hosted web app (Cloudflare Workers / Docker / Node.js) + optional Pake macOS desktop wrapper (`AirNote Cloud.app`) |
 | **AirNote Personal** | [airnote-app/personal](https://github.com/airnote-app/personal) | 100% offline macOS desktop app with local SQLite, Touch ID app lock, and one-way import of single-file, single-user `.airnote` backups from Cloud |
-| **Official Website** | [airnote-app/site](https://github.com/airnote-app/site) | Product overview, interactive previews, edition picker, and guides at [ainote.uk](https://ainote.uk/en/) |
+| **Official Website** | [airnote-app/site](https://github.com/airnote-app/site) | Product overview, interactive previews, edition picker, and guides at [airnote.uk](https://airnote.uk/en/) |
 
 ## Preview
 
