@@ -57,7 +57,9 @@ interface NoteEditorProps {
   variant: 'desktop' | 'mobile';
   softGlow: boolean;
   editable?: boolean;
+  attachmentLabelMode?: 'private' | 'shared' | 'neutral';
   onChange: (payload: { contentJson: string; contentText: string }) => void;
+  attachmentsOverride?: AttachmentItem[];
   onFocusChange?: (focused: boolean) => void;
   onBlurSave?: () => void;
   onDoneEditing?: () => void;
@@ -120,7 +122,7 @@ function getUndoShortcutLabel(): string {
 function isSafeOpenableUrl(rawHref: string): boolean {
   const trimmed = rawHref.trim();
   if (!trimmed) return false;
-  if (trimmed.startsWith('/api/attachments/')) return true;
+  if (trimmed.startsWith('/api/attachments/') || trimmed.startsWith('/api/shares/')) return true;
   try {
     const parsed = new URL(trimmed, window.location.origin);
     return SAFE_LINK_PROTOCOLS.has(parsed.protocol);
@@ -158,6 +160,8 @@ export function NoteEditor({
   variant,
   softGlow,
   editable = true,
+  attachmentLabelMode = 'private',
+  attachmentsOverride,
   onChange,
   onFocusChange,
   onBlurSave,
@@ -259,8 +263,12 @@ export function NoteEditor({
   }, []);
 
   useEffect(() => {
+    if (attachmentsOverride !== undefined) {
+      setAttachments(attachmentsOverride);
+      return;
+    }
     void loadAttachments(pageId);
-  }, [pageId, attachmentRevision, loadAttachments]);
+  }, [pageId, attachmentRevision, attachmentsOverride, loadAttachments]);
 
   const uploadFileAndInsert = useCallback(
     async (
@@ -354,7 +362,11 @@ export function NoteEditor({
     editorProps: {
       attributes: {
         class: `airnote-tiptap focus:outline-none ${
-          variant === 'mobile' ? 'text-[16px] min-h-[260px]' : 'text-[15px] min-h-[340px]'
+          variant === 'mobile'
+            ? 'text-[16px] min-h-[260px]'
+            : editable
+              ? 'text-[15px] min-h-[340px]'
+              : 'text-[16px] md:text-[15px] min-h-[340px]'
         }`,
       },
       handleKeyDown: (_view, event) => {
@@ -383,6 +395,7 @@ export function NoteEditor({
       },
       handlePaste: (_view, event) => {
         const currentEditor = editorRef.current;
+        if (!currentEditor || !currentEditor.isEditable) return false;
         const clipboard = event.clipboardData;
         if (!clipboard) return false;
 
@@ -400,7 +413,6 @@ export function NoteEditor({
           }
         }
 
-        if (!currentEditor || !currentEditor.isEditable) return false;
         // 代码块内部始终保留原始文本粘贴，不触发 Markdown 转换
         if (currentEditor.isActive('codeBlock')) return false;
 
@@ -431,6 +443,7 @@ export function NoteEditor({
         return true;
       },
       handleDrop: (_view, event) => {
+        if (!editorRef.current?.isEditable) return false;
         const files = event.dataTransfer?.files;
         if (!files || files.length === 0) return false;
         const first = files[0];
@@ -977,7 +990,7 @@ export function NoteEditor({
       />
 
       {/* Desktop Floating Toolbar */}
-      {variant === 'desktop' && editor && (
+      {variant === 'desktop' && editable && editor && (
         <div className="mb-4 flex items-center justify-center">
           <div
             className="inline-flex flex-wrap items-center gap-0.5 px-2.5 py-1.5 rounded-2xl"
@@ -1297,7 +1310,7 @@ export function NoteEditor({
                     closeLinkPopover();
                     openExternalLink(targetHref);
                   }}
-                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors min-w-0"
+                  className="flex items-center gap-1.5 min-h-9 md:min-h-0 px-3 md:px-2.5 py-2 md:py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors min-w-0"
                   style={{
                     background: 'var(--brand-soft)',
                     color: 'var(--brand)',
@@ -1314,7 +1327,7 @@ export function NoteEditor({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => void handleCopyLink()}
-                  className="p-1.5 rounded-xl cursor-pointer transition-colors hover:opacity-80"
+                  className="min-h-9 min-w-9 md:min-h-0 md:min-w-0 p-2 md:p-1.5 rounded-xl flex items-center justify-center cursor-pointer transition-colors hover:opacity-80"
                   style={{ color: 'var(--text-secondary)' }}
                   title={t('editor:link.copy')}
                   aria-label={t('editor:link.copy')}
@@ -1333,7 +1346,7 @@ export function NoteEditor({
                           draftHref: prev.href,
                         }))
                       }
-                      className="p-1.5 rounded-xl cursor-pointer transition-colors hover:opacity-80"
+                      className="min-h-9 min-w-9 md:min-h-0 md:min-w-0 p-2 md:p-1.5 rounded-xl flex items-center justify-center cursor-pointer transition-colors hover:opacity-80"
                       style={{ color: 'var(--text-secondary)' }}
                       title={t('editor:link.edit')}
                       aria-label={t('editor:link.edit')}
@@ -1365,14 +1378,18 @@ export function NoteEditor({
           style={{ borderTop: '1px solid var(--border-soft)' }}
         >
           <div className="flex items-center justify-between text-[11px] font-bold" style={{ color: 'var(--text-muted)' }}>
-            <span>{t('editor:attachments.header', { count: attachments.length })}</span>
+            <span>
+              {attachmentsOverride !== undefined || attachmentLabelMode !== 'private'
+                ? t('editor:attachments.sharedHeader', { count: attachments.length })
+                : t('editor:attachments.header', { count: attachments.length })}
+            </span>
             {uploading && <span style={{ color: 'var(--brand)' }}>{t('editor:attachments.uploading')}</span>}
           </div>
           <div className="flex flex-wrap gap-2">
             {attachments.map((att) => (
               <div
                 key={att.id}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-2xl text-xs"
+                className="inline-flex items-center gap-2 min-h-9 md:min-h-0 px-3 py-2 md:py-1.5 rounded-2xl text-xs"
                 style={{
                   background: 'var(--glass-subtle)',
                   border: '1px solid var(--border-soft)',
@@ -1382,7 +1399,7 @@ export function NoteEditor({
                 <a
                   href={buildAttachmentDownloadUrl(att)}
                   download={att.filename}
-                  className="font-semibold hover:underline max-w-[180px] truncate"
+                  className="font-semibold hover:underline max-w-[180px] truncate py-1 md:py-0"
                   style={{ color: 'var(--text-primary)' }}
                 >
                   {att.filename}

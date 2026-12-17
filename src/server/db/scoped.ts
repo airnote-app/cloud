@@ -54,6 +54,19 @@ interface PageRow {
   notebook_icon?: string;
 }
 
+interface PageShareRow {
+  id: string;
+  user_id: string;
+  page_id: string;
+  token_hash: string;
+  token_enc: string;
+  password_hash: string | null;
+  allow_attachments: number;
+  expires_at: number | null;
+  created_at: number;
+  updated_at: number;
+}
+
 const EMPTY_DOC_JSON = '{"type":"doc","content":[]}';
 
 function makePreview(contentText: string): string {
@@ -332,6 +345,7 @@ export class ScopedDatabase {
     this.db.transaction(() => {
       for (const p of pageRows) {
         this.removePageFts(p.id);
+        this.removePageShare(p.id);
       }
       this.db
         .prepare('DELETE FROM notebooks WHERE id = ? AND user_id = ?')
@@ -516,6 +530,7 @@ export class ScopedDatabase {
     this.db.transaction(() => {
       for (const p of pageRows) {
         this.removePageFts(p.id);
+        this.removePageShare(p.id);
       }
       this.db
         .prepare('DELETE FROM sections WHERE id = ? AND user_id = ?')
@@ -801,6 +816,7 @@ export class ScopedDatabase {
 
       if (nextDeleted === 1) {
         this.removePageFts(pageId);
+        this.removePageShare(pageId);
       } else {
         this.upsertPageFts(pageId, nextTitle, nextContentText);
       }
@@ -853,6 +869,7 @@ export class ScopedDatabase {
 
     this.db.transaction(() => {
       this.removePageFts(pageId);
+      this.removePageShare(pageId);
       if (permanent) {
         this.db
           .prepare('DELETE FROM pages WHERE id = ? AND user_id = ?')
@@ -876,12 +893,191 @@ export class ScopedDatabase {
     this.db.transaction(() => {
       for (const row of trashRows) {
         this.removePageFts(row.id);
+        this.removePageShare(row.id);
       }
       this.db
         .prepare('DELETE FROM pages WHERE user_id = ? AND is_deleted = 1')
         .run(this.userId);
     });
     return trashRows.length;
+  }
+
+  private removePageShare(pageId: string): void {
+    this.db
+      .prepare('DELETE FROM page_shares WHERE page_id = ? AND user_id = ?')
+      .run(pageId, this.userId);
+  }
+
+  // ==================== 页面分享（user_id 隔离） ====================
+
+  getActivePageForShare(pageId: string): { id: string } | undefined {
+    return this.db
+      .prepare('SELECT id FROM pages WHERE id = ? AND user_id = ? AND is_deleted = 0')
+      .get(pageId, this.userId) as unknown as { id: string } | undefined;
+  }
+
+  getPageShareRow(pageId: string): PageShareRow | undefined {
+    return this.db
+      .prepare(
+        `SELECT ps.*
+         FROM page_shares ps
+         JOIN pages p ON p.id = ps.page_id AND p.user_id = ps.user_id
+         WHERE ps.page_id = ? AND ps.user_id = ? AND p.is_deleted = 0`,
+      )
+      .get(pageId, this.userId) as unknown as PageShareRow | undefined;
+  }
+
+  upsertPageShareRow(input: {
+    pageId: string;
+    tokenHash: string;
+    tokenEnc: string;
+    passwordHash: string | null;
+    allowAttachments: boolean;
+    expiresAt: number | null;
+    expectedShareId: string | null;
+    expectedUpdatedAt: number | null;
+  }):
+    | { status: 'ok'; row: PageShareRow }
+    | { status: 'conflict' }
+    | { status: 'not_found' } {
+    return this.db.transaction(() => {
+      const page = this.getActivePageForShare(input.pageId);
+      if (!page) return { status: 'not_found' };
+
+      const existing = this.getPageShareRow(input.pageId);
+      if (
+        (existing?.id ?? null) !== input.expectedShareId ||
+        (existing?.updated_at ?? null) !== input.expectedUpdatedAt
+      ) {
+        return { status: 'conflict' };
+      }
+
+      const now = Date.now();
+      if (!existing) {
+        const id = generateId();
+        this.db
+          .prepare(
+            `INSERT INTO page_shares (
+               id, user_id, page_id, token_hash, token_enc, password_hash,
+               allow_attachments, expires_at, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          )
+          .run(
+            id,
+            this.userId,
+            input.pageId,
+            input.tokenHash,
+            input.tokenEnc,
+            input.passwordHash,
+            input.allowAttachments ? 1 : 0,
+            input.expiresAt,
+            now,
+            now,
+          );
+      } else {
+        const nextUpdatedAt = Math.max(now, existing.updated_at + 1);
+        this.db
+          .prepare(
+            `UPDATE page_shares
+             SET password_hash = ?, allow_attachments = ?, expires_at = ?, updated_at = ?
+             WHERE id = ? AND user_id = ?`,
+          )
+          .run(
+            input.passwordHash,
+            input.allowAttachments ? 1 : 0,
+            input.expiresAt,
+            nextUpdatedAt,
+            existing.id,
+            this.userId,
+          );
+      }
+
+      const saved = this.getPageShareRow(input.pageId);
+      return saved ? { status: 'ok', row: saved } : { status: 'not_found' };
+    });
+  }
+
+  regeneratePageShareToken(input: {
+    pageId: string;
+    tokenHash: string;
+    tokenEnc: string;
+    passwordHash?: string | null;
+    allowAttachments?: boolean;
+    expiresAt?: number | null;
+    expectedShareId?: string | null;
+    expectedUpdatedAt?: number | null;
+  }):
+    | { status: 'ok'; row: PageShareRow }
+    | { status: 'conflict' }
+    | { status: 'not_found' } {
+    return this.db.transaction(() => {
+      const existing = this.getPageShareRow(input.pageId);
+      if (!existing) {
+        return input.expectedShareId ? { status: 'conflict' } : { status: 'not_found' };
+      }
+
+      if (
+        (input.expectedShareId !== undefined && existing.id !== input.expectedShareId) ||
+        (input.expectedUpdatedAt !== undefined && existing.updated_at !== input.expectedUpdatedAt)
+      ) {
+        return { status: 'conflict' };
+      }
+
+      const nextUpdatedAt = Math.max(Date.now(), existing.updated_at + 1);
+      const nextPasswordHash =
+        input.passwordHash !== undefined ? input.passwordHash : existing.password_hash;
+      const nextAllowAttachments =
+        input.allowAttachments !== undefined
+          ? input.allowAttachments
+            ? 1
+            : 0
+          : existing.allow_attachments;
+      const nextExpiresAt =
+        input.expiresAt !== undefined ? input.expiresAt : existing.expires_at;
+
+      this.db
+        .prepare(
+          `UPDATE page_shares
+           SET token_hash = ?, token_enc = ?, password_hash = ?,
+               allow_attachments = ?, expires_at = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`,
+        )
+        .run(
+          input.tokenHash,
+          input.tokenEnc,
+          nextPasswordHash,
+          nextAllowAttachments,
+          nextExpiresAt,
+          nextUpdatedAt,
+          existing.id,
+          this.userId,
+        );
+
+      const updated = this.getPageShareRow(input.pageId);
+      return updated ? { status: 'ok', row: updated } : { status: 'not_found' };
+    });
+  }
+
+  revokePageShare(
+    pageId: string,
+    expected?: { expectedShareId?: string | null; expectedUpdatedAt?: number | null },
+  ): 'ok' | 'conflict' | 'not_found' {
+    return this.db.transaction(() => {
+      const existing = this.getPageShareRow(pageId);
+      if (!existing) {
+        return expected?.expectedShareId ? 'conflict' : 'not_found';
+      }
+      if (
+        (expected?.expectedShareId !== undefined && existing.id !== expected.expectedShareId) ||
+        (expected?.expectedUpdatedAt !== undefined && existing.updated_at !== expected.expectedUpdatedAt)
+      ) {
+        return 'conflict';
+      }
+      const result = this.db
+        .prepare('DELETE FROM page_shares WHERE id = ? AND page_id = ? AND user_id = ?')
+        .run(existing.id, pageId, this.userId);
+      return result.changes > 0 ? 'ok' : 'not_found';
+    });
   }
 
   // ==================== 附件与检索（阶段三扩展） ====================

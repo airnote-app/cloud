@@ -230,6 +230,36 @@ export interface PortalInfoResponse {
 
 export type RealtimeTransport = 'sse' | 'ws';
 
+// Page Public Sharing
+export interface PageShareInfo {
+  id: string;
+  pageId: string;
+  sharePath: string;
+  hasPassword: boolean;
+  allowAttachments: boolean;
+  expiresAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type PublicShareResponse =
+  | {
+      status: 'locked';
+      expiresAt: number | null;
+    }
+  | {
+      status: 'ok';
+      page: {
+        title: string;
+        contentJson: string;
+        contentText: string;
+        updatedAt: number;
+      };
+      attachments: AttachmentItem[];
+      allowAttachments: boolean;
+      expiresAt: number | null;
+    };
+
 // Multi-device Realtime Sync (SSE)
 export type WorkspaceEventType =
   | 'page.updated'
@@ -237,6 +267,7 @@ export type WorkspaceEventType =
   | 'page.deleted'
   | 'pages.reordered'
   | 'attachment.changed'
+  | 'share.changed'
   | 'section.changed'
   | 'notebook.changed'
   | 'workspace.reload';

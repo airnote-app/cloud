@@ -19,6 +19,7 @@ import { DesktopWorkspace } from '@client/components/desktop/DesktopWorkspace';
 import { RemoteConflictModal } from '@client/components/modals/RemoteConflictModal';
 import { type MobileScreen, MobileWorkspace } from '@client/components/mobile/MobileWorkspace';
 import { QuickSearchModal } from '@client/components/search/QuickSearchModal';
+import { PublicSharePage } from '@client/components/share/PublicSharePage';
 import { UpdateBanner } from '@client/components/notifications/UpdateBanner';
 import { ForceChangePasswordModal } from '@client/components/security/ForceChangePasswordModal';
 import { SettingsModal } from '@client/components/settings/SettingsModal';
@@ -280,11 +281,28 @@ function AuthenticatedWorkspaceShell({
   );
 }
 
+function parsePublicShareRoute(pathname: string, hash: string): { active: boolean; token: string } {
+  if (/^\/s\/?$/.test(pathname)) {
+    const rawHash = hash.startsWith('#') ? hash.slice(1) : hash;
+    try {
+      return { active: true, token: decodeURIComponent(rawHash.trim()) };
+    } catch {
+      return { active: true, token: '' };
+    }
+  }
+  return { active: false, token: '' };
+}
+
 export function App() {
   const { t } = useTranslation('common');
+  const [shareRoute, setShareRoute] = useState<{ active: boolean; token: string }>(() =>
+    typeof window === 'undefined'
+      ? { active: false, token: '' }
+      : parsePublicShareRoute(window.location.pathname, window.location.hash),
+  );
   const [user, setUser] = useState<AuthUser | null>(null);
   const [portalInfo, setPortalInfo] = useState<PortalInfoResponse | null>(null);
-  const [checkingAuth, setCheckingAuth] = useState(true);
+  const [checkingAuth, setCheckingAuth] = useState(() => !shareRoute.active);
   const [theme, setTheme] = useState<ThemeMode>(readStoredTheme);
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(getSystemTheme);
   const [softGlow, setSoftGlow] = useState<boolean>(
@@ -339,7 +357,20 @@ export function App() {
   }, [appUpdate.currentVersion, showToast, t]);
 
   useEffect(() => {
+    if (shareRoute.active) return;
     return startAppVersionMonitor();
+  }, [shareRoute.active]);
+
+  useEffect(() => {
+    const syncRoute = () => {
+      setShareRoute(parsePublicShareRoute(window.location.pathname, window.location.hash));
+    };
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
   }, []);
 
   useEffect(() => {
@@ -378,6 +409,10 @@ export function App() {
   }, [user?.id, appUpdate.currentBuildId]);
 
   useEffect(() => {
+    if (shareRoute.active) {
+      setCheckingAuth(false);
+      return;
+    }
     let active = true;
     const initEpoch = authSessionEpochRef.current;
     Promise.allSettled([authApi.me(), portalApi.info()])
@@ -403,7 +438,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [shareRoute.active]);
 
   useEffect(() => {
     if (!checkingAuth) {
@@ -551,7 +586,16 @@ export function App() {
         </span>
       </div>
 
-      {checkingAuth ? (
+      {shareRoute.active ? (
+        <PublicSharePage
+          key={shareRoute.token}
+          token={shareRoute.token}
+          theme={theme}
+          softGlow={softGlow}
+          onSetTheme={handleSetTheme}
+          onToast={showToast}
+        />
+      ) : checkingAuth ? (
         <main className="relative z-10 flex-1 flex items-center justify-center min-h-[100dvh]">
           <div className="crystal-card rounded-3xl px-8 py-6 flex items-center gap-3 animate-crystal">
             <BrandLogo size="sm" />
@@ -605,7 +649,8 @@ export function App() {
         />
       )}
 
-      {appUpdate.availableUpdate &&
+      {!shareRoute.active &&
+        appUpdate.availableUpdate &&
         appUpdate.dismissedBuildId !== appUpdate.availableUpdate.buildId && (
           <UpdateBanner
             currentVersion={appUpdate.currentVersion}
@@ -620,6 +665,7 @@ export function App() {
       {toast && (
         <div
           className={`fixed right-6 z-50 px-4 py-2.5 rounded-2xl text-xs font-semibold text-white animate-crystal ${
+            !shareRoute.active &&
             appUpdate.availableUpdate &&
             appUpdate.dismissedBuildId !== appUpdate.availableUpdate.buildId
               ? 'bottom-6 md:bottom-36'

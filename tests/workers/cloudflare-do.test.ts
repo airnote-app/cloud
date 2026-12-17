@@ -408,4 +408,93 @@ describe('Cloudflare Durable Object runtime (real workerd + SQLite DO)', () => {
     expect(typeof manifest.buildId).toBe('string');
     expect(manifest.buildId.length).toBeGreaterThan(0);
   });
+
+  it('supports password-protected page sharing, inline image proxy, and revocation in DO SQLite', async () => {
+    const admin = await setupAdmin();
+    const pageId = await createPage(admin, 'Shared CF Page', 'Hello CF');
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const form = new FormData();
+    form.append('file', new File([pngBytes], 'cf.png', { type: 'image/png' }));
+    const attRes = await api(`/api/pages/${pageId}/attachments`, { method: 'POST', session: admin, body: form });
+    expect(attRes.status).toBe(201);
+    const { attachment } = await attRes.json<{ attachment: { id: string; url: string } }>();
+
+    const patchRes = await api(`/api/pages/${pageId}`, {
+      method: 'PATCH',
+      session: admin,
+      json: {
+        contentJson: JSON.stringify({
+          type: 'doc',
+          content: [{ type: 'image', attrs: { src: attachment.url, alt: 'cf.png' } }],
+        }),
+        contentText: 'CF shared body',
+      },
+    });
+    expect(patchRes.status).toBe(200);
+
+    const createShare = await api(`/api/pages/${pageId}/share`, {
+      method: 'PUT',
+      session: admin,
+      json: {
+        passwordMode: 'set',
+        password: 'cf-secret',
+        allowAttachments: false,
+        expectedShareId: null,
+        expectedUpdatedAt: null,
+      },
+    });
+    expect(createShare.status).toBe(200);
+    const { share } = await createShare.json<{ share: { id: string; updatedAt: number; sharePath: string } }>();
+    const token = decodeURIComponent(share.sharePath.slice('/s#'.length));
+
+    const locked = await api('/api/shares/access', {
+      method: 'POST',
+      json: { token },
+    });
+    expect(locked.status).toBe(200);
+    expect((await locked.json<{ status: string }>()).status).toBe('locked');
+
+    const unlockRes = await api('/api/shares/unlock', {
+      method: 'POST',
+      json: { token, password: 'cf-secret' },
+    });
+    expect(unlockRes.status).toBe(200);
+    const rawCookieHeader = unlockRes.headers.get('set-cookie') || '';
+    const sctxMatch = rawCookieHeader.match(/airnote_sctx_[^=]+=[^;]+/);
+    const shareMatch = rawCookieHeader.match(/airnote_share_[^=]+=[^;]+/);
+    expect(sctxMatch).not.toBeNull();
+    expect(shareMatch).not.toBeNull();
+    const cookiePair = `${sctxMatch![0]}; ${shareMatch![0]}`;
+
+    const unlocked = await api('/api/shares/access', {
+      method: 'POST',
+      headers: { cookie: cookiePair },
+      json: { token },
+    });
+    expect(unlocked.status).toBe(200);
+    const pubData = await unlocked.json<{ status: string; page: { title: string; contentJson: string } }>();
+    expect(pubData.status).toBe('ok');
+    expect(pubData.page.title).toBe('Shared CF Page');
+    expect(pubData.page.contentJson).toContain(`/api/shares/media/${share.id}/${attachment.id}`);
+
+    const imgRes = await api(`/api/shares/media/${share.id}/${attachment.id}`, {
+      headers: { cookie: cookiePair },
+    });
+    expect(imgRes.status).toBe(200);
+    expect(new Uint8Array(await imgRes.arrayBuffer())).toEqual(pngBytes);
+
+    const revokeRes = await api(`/api/pages/${pageId}/share`, {
+      method: 'DELETE',
+      session: admin,
+      json: { expectedShareId: share.id, expectedUpdatedAt: share.updatedAt },
+    });
+    expect(revokeRes.status).toBe(200);
+    const afterRevoke = await api('/api/shares/access', {
+      method: 'POST',
+      headers: { cookie: cookiePair },
+      json: { token },
+    });
+    expect(afterRevoke.status).toBe(404);
+  });
 });

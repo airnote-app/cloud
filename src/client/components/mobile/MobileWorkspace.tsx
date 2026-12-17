@@ -16,6 +16,7 @@ import {
   NotebookDialog,
   SectionDialog,
 } from '@client/components/modals/NoteModals';
+import { SharePageModal } from '@client/components/modals/SharePageModal';
 import { NotificationBell } from '@client/components/notifications/NotificationBell';
 import { formatRelativeTime } from '@client/i18n/format';
 import { getActiveNotificationUserId, pushAppNotification } from '@client/stores/notifications';
@@ -79,6 +80,10 @@ export function MobileWorkspace({
   const [sectionGridOpen, setSectionGridOpen] = useState(false);
   const [actionPage, setActionPage] = useState<PageSummary | null>(null);
   const [moveTargetPage, setMoveTargetPage] = useState<PageSummary | null>(null);
+  const [shareDialogState, setShareDialogState] = useState<{
+    page: PageSummary;
+    draftUnsavedWarning: boolean;
+  } | null>(null);
 
   const [nbDialog, setNbDialog] = useState<{ mode: 'create' | 'edit'; item?: NotebookItem } | null>(
     null,
@@ -106,11 +111,27 @@ export function MobileWorkspace({
     activeNotebook,
     activeSection,
     activePage,
+    activePageShareState,
+    commitActivePageShare,
+    markActivePageShareUnknown,
     syncStatus,
     remoteRevision,
     attachmentRevision,
     setEditorActive,
   } = workspace;
+
+  const isDisplayedShareMatch = Boolean(activePage && activePageShareState.pageId === activePage.id);
+  const activePageShare = isDisplayedShareMatch ? activePageShareState.share : null;
+  const activePageShareStatus = isDisplayedShareMatch ? activePageShareState.status : 'loading';
+  const isActivePagePubliclyShared = Boolean(
+    activePageShare &&
+      (activePageShare.expiresAt === null || activePageShare.expiresAt > Date.now()),
+  );
+  const attachmentLabelMode: 'private' | 'shared' | 'neutral' = isActivePagePubliclyShared
+    ? 'shared'
+    : activePageShareStatus === 'loaded'
+      ? 'private'
+      : 'neutral';
 
   // Report mobile edit mode as an active editing state for conservative remote-update prompts
   useEffect(() => {
@@ -929,6 +950,7 @@ export function MobileWorkspace({
               variant="mobile"
               softGlow={softGlow}
               editable={mobileEditing && !interactionLocked}
+              attachmentLabelMode={attachmentLabelMode}
               onChange={(payload) => workspace.updateActivePageDraft(payload)}
               onBlurSave={() => void workspace.flushPendingSave()}
               onDoneEditing={() => setMobileEditing(false)}
@@ -1204,6 +1226,32 @@ export function MobileWorkspace({
             </button>
             <button
               type="button"
+              onClick={async () => {
+                const target = actionPage;
+                setActionPage(null);
+                let draftUnsavedWarning = false;
+                if (activePage?.id === target.id) {
+                  if (workspace.remoteConflict) {
+                    draftUnsavedWarning = true;
+                  } else {
+                    const outcome = await workspace.flushPendingSave();
+                    if (outcome === 'auth_expired') {
+                      return;
+                    }
+                    if (outcome !== 'saved') {
+                      draftUnsavedWarning = true;
+                    }
+                  }
+                }
+                setShareDialogState({ page: target, draftUnsavedWarning });
+              }}
+              className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
+              style={{ background: 'var(--glass-subtle)' }}
+            >
+              {t('workspace:page.shareMenuMobile')}
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 const target = actionPage;
                 setActionPage(null);
@@ -1368,6 +1416,25 @@ export function MobileWorkspace({
             await workspace.movePageToSection(moveTargetPage.id, targetSecId);
             if (screen === 'editor') onScreenChange('pages');
           }}
+        />
+      )}
+
+      {shareDialogState && (
+        <SharePageModal
+          pageId={shareDialogState.page.id}
+          pageTitle={shareDialogState.page.title}
+          draftUnsavedWarning={shareDialogState.draftUnsavedWarning}
+          shareChangeSeq={
+            workspace.shareChangeEvent.pageId === null ||
+            workspace.shareChangeEvent.pageId === shareDialogState.page.id
+              ? workspace.shareChangeEvent.seq
+              : 0
+          }
+          shareProbeSeq={workspace.shareProbeSeq}
+          onShareChanged={commitActivePageShare}
+          onShareUnknown={markActivePageShareUnknown}
+          onClose={() => setShareDialogState(null)}
+          onToast={onToast}
         />
       )}
     </div>

@@ -9,7 +9,7 @@ import { basenameLite, extnameLite } from '../util/path-lite.js';
 
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024; // 20 MB per file
 
-const INLINE_SAFE_IMAGE_MIMES = new Set([
+export const INLINE_SAFE_IMAGE_MIMES = new Set([
   'image/png',
   'image/jpeg',
   'image/gif',
@@ -17,7 +17,7 @@ const INLINE_SAFE_IMAGE_MIMES = new Set([
   'image/avif',
 ]);
 
-interface AttachmentRow {
+export interface AttachmentRow {
   id: string;
   user_id: string;
   page_id: string;
@@ -74,6 +74,29 @@ function buildContentDisposition(inline: boolean, filename: string): string {
   return `${type}; filename="${asciiFallback}"; filename*=UTF-8''${encodedName}`;
 }
 
+export function buildAttachmentBinaryResponse(
+  row: AttachmentRow,
+  fileBytes: Uint8Array<ArrayBuffer>,
+  forceDownload: boolean,
+  cacheControl = 'private, max-age=3600',
+  extraHeaders?: Record<string, string>,
+): Response {
+  const canInline = !forceDownload && INLINE_SAFE_IMAGE_MIMES.has(row.mime_type);
+  const disposition = buildContentDisposition(canInline, row.filename);
+
+  return new Response(fileBytes, {
+    status: 200,
+    headers: {
+      'Content-Type': canInline ? row.mime_type : 'application/octet-stream',
+      'Content-Length': String(fileBytes.byteLength),
+      'Content-Disposition': disposition,
+      'X-Content-Type-Options': 'nosniff',
+      'Cache-Control': cacheControl,
+      ...(extraHeaders ?? {}),
+    },
+  });
+}
+
 /**
  * 隔离附件路由：
  * - 二进制经 deps.storage（BlobStorage）按 <user_id>/<uuid><ext> 隔离存储（Node 本地磁盘 / DO SQLite 分块 / R2）
@@ -106,19 +129,7 @@ export function createAttachmentRoutes(deps: AppDeps): Hono<AppEnv> {
     }
 
     const forceDownload = c.req.query('download') === '1';
-    const canInline = !forceDownload && INLINE_SAFE_IMAGE_MIMES.has(row.mime_type);
-    const disposition = buildContentDisposition(canInline, row.filename);
-
-    return new Response(fileBytes, {
-      status: 200,
-      headers: {
-        'Content-Type': canInline ? row.mime_type : 'application/octet-stream',
-        'Content-Length': String(fileBytes.byteLength),
-        'Content-Disposition': disposition,
-        'X-Content-Type-Options': 'nosniff',
-        'Cache-Control': 'private, max-age=3600',
-      },
-    });
+    return buildAttachmentBinaryResponse(row, fileBytes, forceDownload);
   };
 
   // GET /api/attachments/:id and GET /api/attachments/:id/:filename

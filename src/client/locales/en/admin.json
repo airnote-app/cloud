@@ -90,7 +90,11 @@
       "admin_export_data": "Admin exported full backup",
       "admin_import_merge": "Admin merged backup",
       "admin_import_overwrite": "Admin overwrote and re-initialized",
-      "admin_import_attachments": "Admin imported attachment volume"
+      "admin_import_attachments": "Admin imported attachment volume",
+      "share_created": "Created public page share",
+      "share_updated": "Updated page share settings",
+      "share_regenerated": "Regenerated page share link",
+      "share_revoked": "Revoked page share"
     }
   }
 }

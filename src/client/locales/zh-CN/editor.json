@@ -93,6 +93,7 @@
   },
   "attachments": {
     "header": "📎 本页私密附件 ({{count}})",
+    "sharedHeader": "📎 本页附件 ({{count}})",
     "uploading": "正在上传...",
     "deleteAria": "删除附件"
   },

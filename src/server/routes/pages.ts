@@ -8,6 +8,7 @@ import { type AppDeps, type AppEnv, emitWorkspaceEvent, jsonError } from '../con
 import { createScopedDb } from '../db/scoped.js';
 import { createRequireAuth } from '../middleware/auth.js';
 import { attachPageAttachmentRoutes } from './attachments.js';
+import { attachPageShareRoutes } from './shares.js';
 
 export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
   const router = new Hono<AppEnv>();
@@ -15,6 +16,7 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
 
   router.use('*', requireAuth);
   attachPageAttachmentRoutes(router, deps);
+  attachPageShareRoutes(router, deps);
 
   // GET /api/pages/pinned
   router.get('/pinned', (c) => {

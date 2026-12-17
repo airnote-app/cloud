@@ -25,7 +25,7 @@ export function extractClientIp(c: Context, trustProxy: boolean, trustCloudflare
   return c.req.header('x-test-client-ip')?.trim() || '127.0.0.1';
 }
 
-function shouldUseSecureCookie(c: Context, config: AppConfig): boolean {
+export function shouldUseSecureCookie(c: Context, config: AppConfig): boolean {
   if (typeof config.cookieSecure === 'boolean') {
     return config.cookieSecure;
   }

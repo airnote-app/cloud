@@ -72,6 +72,10 @@ export function createNodeApp(deps: NodeAppDeps) {
       if (pathname === '/' || pathname === '/index.html' || pathname === '/version.json') {
         c.header('Cache-Control', NO_STORE_CACHE_CONTROL);
         c.header('Pragma', 'no-cache');
+      } else if (pathname === '/s' || pathname.startsWith('/s/')) {
+        c.header('Cache-Control', NO_STORE_CACHE_CONTROL);
+        c.header('Pragma', 'no-cache');
+        c.header('X-Robots-Tag', 'noindex, nofollow');
       } else if (pathname.startsWith('/assets/') && c.res.status >= 200 && c.res.status < 300) {
         c.header('Cache-Control', IMMUTABLE_CACHE_CONTROL);
       }
@@ -81,6 +85,9 @@ export function createNodeApp(deps: NodeAppDeps) {
     app.get('*', (c) => {
       c.header('Cache-Control', NO_STORE_CACHE_CONTROL);
       c.header('Pragma', 'no-cache');
+      if (c.req.path === '/s' || c.req.path.startsWith('/s/')) {
+        c.header('X-Robots-Tag', 'noindex, nofollow');
+      }
       const indexHtml = fs.readFileSync(path.join(clientDistDir, 'index.html'), 'utf8');
       return c.html(indexHtml);
     });

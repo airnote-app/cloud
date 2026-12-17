@@ -130,6 +130,37 @@ export class DualDimensionRateLimiter {
     return { allowed: true, retryAfterSeconds: 0 };
   }
 
+  /**
+   * 并发安全地预占一次校验配额：在异步密码哈希前同步校验并计入次数，
+   * 避免多个并发请求在密码校验完成前同时绕过限流上限。
+   */
+  tryAcquireAttempt(scope: string, ip: string, account: string, now = Date.now()): RateLimitCheckResult {
+    const check = this.check(scope, ip, account, now);
+    if (!check.allowed) return check;
+    this.recordFailure(scope, ip, account, now);
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  /**
+   * 与 tryAcquireAttempt 配对使用：密码校验通过后撤销该次预占计数并清空账号维度桶。
+   */
+  releaseSuccessAttempt(scope: string, ip: string, account: string): void {
+    const [ipKey, acctKey] = this.keys(scope, ip, account);
+    this.buckets.delete(acctKey);
+    const ipBucket = this.buckets.get(ipKey);
+    if (!ipBucket) return;
+    const nextFailures = ipBucket.failures - 1;
+    if (nextFailures <= 0) {
+      this.buckets.delete(ipKey);
+      return;
+    }
+    this.buckets.set(ipKey, {
+      ...ipBucket,
+      failures: nextFailures,
+      lockedUntil: nextFailures >= this.maxFailures ? ipBucket.lockedUntil : null,
+    });
+  }
+
   recordFailure(scope: string, ip: string, account: string, now = Date.now()): void {
     const [ipKey, acctKey] = this.keys(scope, ip, account);
     this.failKey(ipKey, now);

@@ -10,6 +10,7 @@ import { createNotebookRoutes } from './routes/notebooks.js';
 import { createPageRoutes } from './routes/pages.js';
 import { createSearchRoutes } from './routes/search.js';
 import { createSectionRoutes } from './routes/sections.js';
+import { createPublicShareRoutes } from './routes/shares.js';
 import { WorkspaceEventHub } from './realtime/event-hub.js';
 
 /**
@@ -113,6 +114,7 @@ export function createApp(rawDeps: AppDeps): Hono<AppEnv> {
   app.route('/api/pages', createPageRoutes(deps));
   app.route('/api/search', createSearchRoutes(deps));
   app.route('/api/attachments', createAttachmentRoutes(deps));
+  app.route('/api/shares', createPublicShareRoutes(deps));
 
   app.all('/api/*', (c) =>
     jsonError(c, 404, 'NOT_FOUND', 'API endpoint not found', { reason: 'api_endpoint' }),

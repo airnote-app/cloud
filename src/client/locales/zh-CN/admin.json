@@ -90,7 +90,11 @@
       "admin_export_data": "管理员导出全量数据",
       "admin_import_merge": "管理员合并导入数据",
       "admin_import_overwrite": "管理员覆盖导入并初始化",
-      "admin_import_attachments": "管理员导入附件分卷"
+      "admin_import_attachments": "管理员导入附件分卷",
+      "share_created": "创建页面公开分享",
+      "share_updated": "更新页面分享设置",
+      "share_regenerated": "重置页面分享链接",
+      "share_revoked": "停止页面公开分享"
     }
   }
 }

@@ -15,6 +15,7 @@ import {
   NotebookDialog,
   SectionDialog,
 } from '@client/components/modals/NoteModals';
+import { SharePageModal } from '@client/components/modals/SharePageModal';
 import { NotificationBell } from '@client/components/notifications/NotificationBell';
 import { formatRelativeTime } from '@client/i18n/format';
 import { getActiveNotificationUserId, pushAppNotification } from '@client/stores/notifications';
@@ -130,6 +131,31 @@ export function DesktopWorkspace({
     item?: SectionItem;
   } | null>(null);
   const [moveTargetPage, setMoveTargetPage] = useState<PageSummary | null>(null);
+  const [shareDialogState, setShareDialogState] = useState<{
+    page: PageSummary;
+    draftUnsavedWarning: boolean;
+  } | null>(null);
+
+  const openShareModal = useCallback(
+    async (target: PageSummary) => {
+      let draftUnsavedWarning = false;
+      if (workspace.activePage?.id === target.id) {
+        if (workspace.remoteConflict) {
+          draftUnsavedWarning = true;
+        } else {
+          const outcome = await workspace.flushPendingSave();
+          if (outcome === 'auth_expired') {
+            return;
+          }
+          if (outcome !== 'saved') {
+            draftUnsavedWarning = true;
+          }
+        }
+      }
+      setShareDialogState({ page: target, draftUnsavedWarning });
+    },
+    [workspace],
+  );
 
   const titleInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -154,11 +180,27 @@ export function DesktopWorkspace({
     activeNotebook,
     activeSection,
     activePage,
+    activePageShareState,
+    commitActivePageShare,
+    markActivePageShareUnknown,
     syncStatus,
     remoteRevision,
     attachmentRevision,
     setEditorActive,
   } = workspace;
+
+  const isDisplayedShareMatch = Boolean(activePage && activePageShareState.pageId === activePage.id);
+  const activePageShare = isDisplayedShareMatch ? activePageShareState.share : null;
+  const activePageShareStatus = isDisplayedShareMatch ? activePageShareState.status : 'loading';
+  const isActivePagePubliclyShared = Boolean(
+    activePageShare &&
+      (activePageShare.expiresAt === null || activePageShare.expiresAt > Date.now()),
+  );
+  const attachmentLabelMode: 'private' | 'shared' | 'neutral' = isActivePagePubliclyShared
+    ? 'shared'
+    : activePageShareStatus === 'loaded'
+      ? 'private'
+      : 'neutral';
 
   // Clear desktop title focus marker when switching pages or unmounting
   useEffect(() => {
@@ -1041,6 +1083,16 @@ export function DesktopWorkspace({
                               type="button"
                               onClick={() => {
                                 setOpenPageMenuId(null);
+                                void openShareModal(p);
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
+                            >
+                              {t('workspace:page.shareMenu')}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenPageMenuId(null);
                                 setMoveTargetPage(p);
                               }}
                               className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
@@ -1367,6 +1419,26 @@ export function DesktopWorkspace({
               </button>
               <button
                 type="button"
+                onClick={() => void openShareModal(activePage)}
+                className="px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer flex items-center gap-1"
+                style={{
+                  background: 'var(--glass-subtle)',
+                  border: '1px solid var(--border-soft)',
+                  color: 'var(--text-secondary)',
+                }}
+                title={t('workspace:page.shareTitle')}
+              >
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                  <circle cx="18" cy="5" r="3" />
+                  <circle cx="6" cy="12" r="3" />
+                  <circle cx="18" cy="19" r="3" />
+                  <line x1="8.59" x2="15.42" y1="13.51" y2="17.49" />
+                  <line x1="15.41" x2="8.59" y1="6.51" y2="10.49" />
+                </svg>
+                {t('workspace:page.shareButton')}
+              </button>
+              <button
+                type="button"
                 onClick={(e) => void handleAddSubpage(e)}
                 className="px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
                 style={{
@@ -1446,12 +1518,39 @@ export function DesktopWorkspace({
                     {activeSection.name}
                   </span>
                 )}
-                <span
-                  className="px-2.5 py-0.5 rounded-full text-[11px]"
-                  style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
-                >
-                  {t('workspace:page.privateBadge')}
-                </span>
+                {isActivePagePubliclyShared ? (
+                  <button
+                    type="button"
+                    onClick={() => void openShareModal(activePage)}
+                    className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold cursor-pointer"
+                    style={{ background: 'var(--brand-soft)', color: 'var(--brand)' }}
+                  >
+                    {t('workspace:page.sharedBadge')}
+                  </button>
+                ) : activePageShareStatus === 'loaded' ? (
+                  <span
+                    className="px-2.5 py-0.5 rounded-full text-[11px]"
+                    style={{ background: 'var(--glass-subtle)', color: 'var(--text-secondary)' }}
+                  >
+                    {t('workspace:page.privateBadge')}
+                  </span>
+                ) : activePageShareStatus === 'loading' ? (
+                  <span
+                    className="px-2.5 py-0.5 rounded-full text-[11px]"
+                    style={{ background: 'var(--glass-subtle)', color: 'var(--text-muted)' }}
+                  >
+                    {t('workspace:page.visibilityChecking')}
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void workspace.refreshActivePageShare(activePage.id)}
+                    className="px-2.5 py-0.5 rounded-full text-[11px] cursor-pointer"
+                    style={{ background: 'rgba(245, 158, 11, 0.12)', color: 'var(--text-secondary)' }}
+                  >
+                    {t('workspace:page.visibilityUnknown')}
+                  </button>
+                )}
               </div>
 
               <NoteEditor
@@ -1464,6 +1563,7 @@ export function DesktopWorkspace({
                 variant="desktop"
                 softGlow={softGlow}
                 editable={!interactionLocked}
+                attachmentLabelMode={attachmentLabelMode}
                 onChange={(payload) => workspace.updateActivePageDraft(payload)}
                 onFocusChange={(focused) => setEditorActive('desktop-editor', focused)}
                 onBlurSave={() => void workspace.flushPendingSave()}
@@ -1577,6 +1677,25 @@ export function DesktopWorkspace({
           onSelectSection={async (targetSecId) => {
             await workspace.movePageToSection(moveTargetPage.id, targetSecId);
           }}
+        />
+      )}
+
+      {shareDialogState && (
+        <SharePageModal
+          pageId={shareDialogState.page.id}
+          pageTitle={shareDialogState.page.title}
+          draftUnsavedWarning={shareDialogState.draftUnsavedWarning}
+          shareChangeSeq={
+            workspace.shareChangeEvent.pageId === null ||
+            workspace.shareChangeEvent.pageId === shareDialogState.page.id
+              ? workspace.shareChangeEvent.seq
+              : 0
+          }
+          shareProbeSeq={workspace.shareProbeSeq}
+          onShareChanged={commitActivePageShare}
+          onShareUnknown={markActivePageShareUnknown}
+          onClose={() => setShareDialogState(null)}
+          onToast={onToast}
         />
       )}
     </main>

@@ -262,6 +262,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
     deps.db.transaction(() => {
       // Remove FTS5 entries explicitly (virtual table does not participate in FK cascade)
       deps.db.prepare('DELETE FROM pages_fts WHERE user_id = ?').run(targetId);
+      deps.db.prepare('DELETE FROM page_shares WHERE user_id = ?').run(targetId);
       // Cascades to sessions, recovery_codes, auth_challenges, notebooks, sections, pages, attachments
       deps.db.prepare('DELETE FROM users WHERE id = ?').run(targetId);
     });
@@ -637,6 +638,7 @@ export function createAdminRoutes(deps: AppDeps): Hono<AppEnv> {
       deps.db.transaction(() => {
         // Clear all existing data
         deps.db.exec('DELETE FROM pages_fts');
+        deps.db.exec('DELETE FROM page_shares');
         deps.db.exec('DELETE FROM attachments');
         deps.db.exec('DELETE FROM pages');
         deps.db.exec('DELETE FROM sections');

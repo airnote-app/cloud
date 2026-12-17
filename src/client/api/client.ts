@@ -10,9 +10,11 @@ import type {
   LoginResponse,
   NotebookItem,
   PageDetail,
+  PageShareInfo,
   PageSummary,
   PaginatedAuditLogsResponse,
   PortalInfoResponse,
+  PublicShareResponse,
   SearchResultItem,
   SectionItem,
   TotpConfirmResponse,
@@ -483,6 +485,70 @@ export const attachmentsApi = {
   remove(attachmentId: string): Promise<{ ok: true }> {
     return request(`/api/attachments/${encodeURIComponent(attachmentId)}`, {
       method: 'DELETE',
+    });
+  },
+};
+
+export interface UpsertPageSharePayload {
+  passwordMode?: 'keep' | 'set' | 'clear';
+  password?: string;
+  allowAttachments?: boolean;
+  expiresAt?: number | null;
+  expectedShareId: string | null;
+  expectedUpdatedAt: number | null;
+}
+
+export interface RegeneratePageSharePayload {
+  passwordMode?: 'keep' | 'set' | 'clear';
+  password?: string;
+  allowAttachments?: boolean;
+  expiresAt?: number | null;
+  expectedShareId: string;
+  expectedUpdatedAt: number;
+}
+
+export interface RevokePageSharePayload {
+  expectedShareId: string;
+  expectedUpdatedAt: number;
+}
+
+export const sharesApi = {
+  get(pageId: string): Promise<{ share: PageShareInfo | null }> {
+    return request(`/api/pages/${encodeURIComponent(pageId)}/share`);
+  },
+
+  upsert(pageId: string, payload: UpsertPageSharePayload): Promise<{ share: PageShareInfo }> {
+    return request(`/api/pages/${encodeURIComponent(pageId)}/share`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  regenerate(pageId: string, payload: RegeneratePageSharePayload): Promise<{ share: PageShareInfo }> {
+    return request(`/api/pages/${encodeURIComponent(pageId)}/share/regenerate`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  revoke(pageId: string, payload: RevokePageSharePayload): Promise<{ ok: true }> {
+    return request(`/api/pages/${encodeURIComponent(pageId)}/share`, {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  getPublic(token: string): Promise<PublicShareResponse> {
+    return request('/api/shares/access', {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    });
+  },
+
+  unlockPublic(token: string, password: string): Promise<{ ok: true }> {
+    return request('/api/shares/unlock', {
+      method: 'POST',
+      body: JSON.stringify({ token, password }),
     });
   },
 };

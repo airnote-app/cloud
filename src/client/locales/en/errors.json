@@ -29,6 +29,9 @@
     "ADMIN_2FA_REQUIRED": "Overwrite import requires enabling two-factor authentication (2FA) under Settings → Password & 2FA first.",
     "BACKUP_VOLUMES_REQUIRED": "Attachments total ~{{totalMb}} MB, exceeding the single-archive limit. Export will split into {{totalVolumes}} volumes.",
     "PAGE_CONFLICT": "This page was updated on another device. Choose whether to load the latest version.",
+    "SHARE_CONFLICT": "Share settings were updated on another device. Reload the latest settings before saving.",
+    "SHARE_NOT_FOUND": "This share link does not exist, was revoked, or has expired.",
+    "INVALID_SHARE_PASSWORD": "Incorrect access password. Please try again.",
     "FILE_MISSING": "Attachment file could not be found.",
     "INVALID_MULTIPART": "Expected a multipart file upload request.",
     "FILE_REQUIRED": "No file was provided for upload.",
@@ -44,7 +47,8 @@
       "default": "Too many requests. Please try again in {{minutes}} minute(s).",
       "setup": "Too many requests. Please try again in {{minutes}} minute(s).",
       "login": "Too many failed sign-in attempts. Try again in {{minutes}} minute(s).",
-      "2fa": "Too many failed 2FA attempts. Try again in {{minutes}} minute(s)."
+      "2fa": "Too many failed 2FA attempts. Try again in {{minutes}} minute(s).",
+      "share_unlock": "Too many incorrect password attempts. Please try again in {{minutes}} minute(s)."
     },
     "CHALLENGE_EXPIRED": {
       "default": "2FA verification session expired. Please return and re-enter your password.",
@@ -71,6 +75,7 @@
       "api_endpoint": "API endpoint not found.",
       "attachment": "Attachment not found.",
       "page": "Page not found.",
+      "share": "Share link not found.",
       "page_or_target": "Page, target section, or parent page not found.",
       "notebook": "Notebook not found.",
       "section": "Section not found.",
@@ -120,6 +125,15 @@
     "sectionNameRequired": "Please enter a section name.",
     "sectionNameEmpty": "Section name cannot be empty.",
     "sectionNameMax": "Section name cannot exceed 80 characters.",
-    "pageTooLarge": "Page content is too large (~{{actualMb}} MB). The limit per page is {{maxMb}} MB — split content across pages or upload large images as attachments."
+    "pageTooLarge": "Page content is too large (~{{actualMb}} MB). The limit per page is {{maxMb}} MB — split content across pages or upload large images as attachments.",
+    "sharePasswordMin": "Access password must be at least 4 characters.",
+    "sharePasswordMax": "Access password cannot exceed 64 characters.",
+    "sharePasswordRequired": "Please enter the access password.",
+    "sharePasswordModeMismatch": "passwordMode must be set to \"set\" when providing a password.",
+    "shareExpiresInPast": "Link expiration must be in the future.",
+    "shareExpiresTooFar": "Link expiration cannot exceed 10 years.",
+    "shareTokenInvalid": "Invalid share link token.",
+    "sharePreconditionMismatch": "Invalid share concurrency precondition.",
+    "shareExpiredMustRegenerate": "Expired share links cannot be reactivated; regenerate a new link instead."
   }
 }

@@ -3,12 +3,13 @@ import {
   GEM_COLORS,
   type NotebookItem,
   type PageDetail,
+  type PageShareInfo,
   type PageSummary,
   type RealtimeTransport,
   type SectionItem,
   type WorkspaceEvent,
 } from '@shared/types';
-import { ApiError, eventsApi, getClientId, notesApi } from '@client/api/client';
+import { ApiError, eventsApi, getClientId, notesApi, sharesApi } from '@client/api/client';
 import i18n from '@client/i18n';
 import { getErrorMessage } from '@client/i18n/errors';
 import { formatRelativeTime } from '@client/i18n/format';
@@ -75,10 +76,21 @@ export function useWorkspace(
   const [activeSectionId, setActiveSectionId] = useState<string | null>(null);
   const [activePageId, setActivePageId] = useState<string | null>(null);
   const [activePage, setActivePage] = useState<PageDetail | null>(null);
+  const [activePageShareState, setActivePageShareState] = useState<{
+    pageId: string | null;
+    status: 'loading' | 'loaded' | 'unknown';
+    share: PageShareInfo | null;
+  }>({ pageId: null, status: 'loaded', share: null });
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('synced');
   const [remoteRevision, setRemoteRevision] = useState(0);
   const [attachmentRevision, setAttachmentRevision] = useState(0);
+  const [shareChangeEvent, setShareChangeEvent] = useState<{ pageId: string | null; seq: number }>({
+    pageId: null,
+    seq: 0,
+  });
+  const [shareProbeSeq, setShareProbeSeq] = useState(0);
   const [remoteConflict, setRemoteConflict] = useState<RemoteConflictState | null>(null);
+  const activePageShareSeqRef = useRef(0);
 
   const drainRef = useRef(createDraftDrainController<PendingDraft>());
   const saveTimerRef = useRef<number | null>(null);
@@ -118,6 +130,61 @@ export function useWorkspace(
     (reqEpoch: number) => mountedRef.current && drainRef.current.getSessionEpoch() === reqEpoch,
     [],
   );
+
+  const displayedPageId = activePage?.id ?? null;
+
+  const refreshActivePageShare = useCallback(
+    async (targetPageId?: string | null) => {
+      const pageId = targetPageId ?? activePageRef.current?.id ?? null;
+      if (!pageId) {
+        activePageShareSeqRef.current += 1;
+        setActivePageShareState({ pageId: null, status: 'loaded', share: null });
+        return;
+      }
+      const reqSeq = ++activePageShareSeqRef.current;
+      const reqEpoch = drainRef.current.getSessionEpoch();
+      setActivePageShareState((prev) => ({
+        pageId,
+        status: 'loading',
+        share: prev.pageId === pageId ? prev.share : null,
+      }));
+      try {
+        const res = await sharesApi.get(pageId);
+        if (!isSessionAlive(reqEpoch) || activePageShareSeqRef.current !== reqSeq) return;
+        if (activePageRef.current?.id === pageId) {
+          setActivePageShareState({ pageId, status: 'loaded', share: res.share });
+        }
+      } catch {
+        if (!isSessionAlive(reqEpoch) || activePageShareSeqRef.current !== reqSeq) return;
+        if (activePageRef.current?.id === pageId) {
+          setActivePageShareState({ pageId, status: 'unknown', share: null });
+        }
+      }
+    },
+    [isSessionAlive],
+  );
+
+  const commitActivePageShare = useCallback((pageId: string, share: PageShareInfo | null) => {
+    // 仅当变更对应当前正在展示的页面时更新与取消活跃请求，避免侧边栏操作其他页面打断当前页查询
+    if (activePageRef.current?.id !== pageId) return;
+    activePageShareSeqRef.current += 1;
+    setActivePageShareState({ pageId, status: 'loaded', share });
+  }, []);
+
+  const markActivePageShareUnknown = useCallback((pageId: string) => {
+    if (activePageRef.current?.id !== pageId) return;
+    activePageShareSeqRef.current += 1;
+    setActivePageShareState({ pageId, status: 'unknown', share: null });
+  }, []);
+
+  useEffect(() => {
+    if (!enabled) {
+      activePageShareSeqRef.current += 1;
+      setActivePageShareState({ pageId: null, status: 'loaded', share: null });
+      return;
+    }
+    void refreshActivePageShare(displayedPageId);
+  }, [displayedPageId, enabled, refreshActivePageShare]);
 
   const activeNotebookIdRef = useRef(activeNotebookId);
   activeNotebookIdRef.current = activeNotebookId;
@@ -1454,6 +1521,8 @@ export function useWorkspace(
     const catchUp = () => {
       scheduleSidebarRefresh();
       void checkActivePageRemoteUpdate();
+      setShareProbeSeq((prev) => prev + 1);
+      void refreshActivePageShare(activePageRef.current?.id ?? null);
     };
 
     const onConnected = () => {
@@ -1494,6 +1563,12 @@ export function useWorkspace(
             setAttachmentRevision((v) => v + 1);
           }
           break;
+        case 'share.changed':
+          setShareChangeEvent((prev) => ({ pageId: event.pageId ?? null, seq: prev.seq + 1 }));
+          if (!event.pageId || event.pageId === activePageRef.current?.id) {
+            void refreshActivePageShare(activePageRef.current?.id ?? null);
+          }
+          break;
         case 'page.created':
         case 'pages.reordered':
         case 'section.changed':
@@ -1501,6 +1576,8 @@ export function useWorkspace(
           scheduleSidebarRefresh();
           break;
         case 'workspace.reload':
+          setShareChangeEvent((prev) => ({ pageId: null, seq: prev.seq + 1 }));
+          void refreshActivePageShare(activePageRef.current?.id ?? null);
           catchUp();
           break;
       }
@@ -1701,9 +1778,15 @@ export function useWorkspace(
     activeNotebook,
     activeSection,
     activePage,
+    activePageShareState,
+    commitActivePageShare,
+    markActivePageShareUnknown,
+    refreshActivePageShare,
     syncStatus,
     remoteRevision,
     attachmentRevision,
+    shareChangeEvent,
+    shareProbeSeq,
     remoteConflict,
     setEditorActive,
     setInteractionLocked,

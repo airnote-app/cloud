@@ -29,6 +29,9 @@
     "ADMIN_2FA_REQUIRED": "覆盖导入属于高危初始化操作，请先在「设置 → 密码与 2FA」中开启双因素认证 (2FA)",
     "BACKUP_VOLUMES_REQUIRED": "附件总量约 {{totalMb}} MB，超过单个备份包上限，将分为 {{totalVolumes}} 卷导出",
     "PAGE_CONFLICT": "该页面已在其他设备上更新，请确认是否加载最新版本",
+    "SHARE_CONFLICT": "分享设置已在其他设备更新，请重新加载最新设置后再试",
+    "SHARE_NOT_FOUND": "该分享链接不存在、已被撤销或已过期",
+    "INVALID_SHARE_PASSWORD": "访问密码不正确，请核对后重试",
     "FILE_MISSING": "附件文件不存在",
     "INVALID_MULTIPART": "请使用 multipart/form-data 上传文件",
     "FILE_REQUIRED": "未找到上传的文件",
@@ -44,7 +47,8 @@
       "default": "请求过于频繁，请 {{minutes}} 分钟后再试",
       "setup": "请求过于频繁，请 {{minutes}} 分钟后再试",
       "login": "登录失败次数过多，请 {{minutes}} 分钟后再试",
-      "2fa": "2FA 验证失败次数过多，请 {{minutes}} 分钟后再试"
+      "2fa": "2FA 验证失败次数过多，请 {{minutes}} 分钟后再试",
+      "share_unlock": "访问密码尝试次数过多，请 {{minutes}} 分钟后再试"
     },
     "CHALLENGE_EXPIRED": {
       "default": "2FA 验证会话已过期，请返回重新输入密码",
@@ -71,6 +75,7 @@
       "api_endpoint": "请求的 API 接口不存在",
       "attachment": "附件不存在",
       "page": "页面不存在",
+      "share": "分享链接不存在",
       "page_or_target": "页面、目标分区或父页面不存在",
       "notebook": "笔记本不存在",
       "section": "分区不存在",
@@ -120,6 +125,15 @@
     "sectionNameRequired": "请输入分区名称",
     "sectionNameEmpty": "分区名称不能为空",
     "sectionNameMax": "分区名称不能超过 80 个字符",
-    "pageTooLarge": "页面内容过大（约 {{actualMb}} MB），单个页面正文上限为 {{maxMb}} MB，请将内容拆分到多个页面，或将大图改为附件上传"
+    "pageTooLarge": "页面内容过大（约 {{actualMb}} MB），单个页面正文上限为 {{maxMb}} MB，请将内容拆分到多个页面，或将大图改为附件上传",
+    "sharePasswordMin": "访问密码长度至少为 4 位",
+    "sharePasswordMax": "访问密码长度不能超过 64 位",
+    "sharePasswordRequired": "请输入访问密码",
+    "sharePasswordModeMismatch": "设置访问密码时需指定 passwordMode 为 set",
+    "shareExpiresInPast": "链接有效期必须晚于当前时间",
+    "shareExpiresTooFar": "链接有效期不能超过 10 年",
+    "shareTokenInvalid": "分享链接格式无效",
+    "sharePreconditionMismatch": "并发版本号格式无效",
+    "shareExpiredMustRegenerate": "当前分享链接已过期，请重新生成新链接后再设置有效期"
   }
 }

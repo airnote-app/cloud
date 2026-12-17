@@ -170,6 +170,27 @@ export const MIGRATIONS: SchemaMigration[] = [
       }
     },
   },
+  {
+    version: 3,
+    name: 'add page_shares table (v0.6.0)',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE IF NOT EXISTS page_shares (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          page_id TEXT NOT NULL UNIQUE REFERENCES pages(id) ON DELETE CASCADE,
+          token_hash TEXT NOT NULL UNIQUE,
+          token_enc TEXT NOT NULL,
+          password_hash TEXT,
+          allow_attachments INTEGER NOT NULL DEFAULT 0,
+          expires_at INTEGER,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_page_shares_user_page ON page_shares(user_id, page_id);
+      `);
+    },
+  },
 ];
 
 export function getSystemMeta(db: SqlDb, key: string): string | null {

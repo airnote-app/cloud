@@ -93,6 +93,7 @@
   },
   "attachments": {
     "header": "📎 Private attachments ({{count}})",
+    "sharedHeader": "📎 Page attachments ({{count}})",
     "uploading": "Uploading...",
     "deleteAria": "Delete attachment"
   },

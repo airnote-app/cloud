@@ -234,10 +234,25 @@ CREATE VIRTUAL TABLE pages_fts USING fts5(
   tokenize = 'unicode61'
 );
 
+-- 10. 单页公开分享配置（Schema Migration v3）
+CREATE TABLE page_shares (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  page_id TEXT NOT NULL UNIQUE REFERENCES pages(id) ON DELETE CASCADE,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_enc TEXT NOT NULL,
+  password_hash TEXT,
+  allow_attachments INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
 -- 核心索引
 CREATE INDEX idx_notebooks_user ON notebooks(user_id, sort_order);
 CREATE INDEX idx_sections_user_nb ON sections(user_id, notebook_id, sort_order);
 CREATE INDEX idx_pages_user_sec ON pages(user_id, section_id, is_deleted, sort_order);
+CREATE INDEX idx_page_shares_user_page ON page_shares(user_id, page_id);
 CREATE INDEX idx_sessions_user ON sessions(user_id);
 CREATE INDEX idx_recovery_codes_user ON recovery_codes(user_id);
 CREATE INDEX idx_auth_challenges_user ON auth_challenges(user_id, kind);
@@ -245,6 +260,8 @@ CREATE INDEX idx_audit_logs_created ON audit_logs(created_at DESC);
 ```
 
 > **Schema Migration v2（`users.locale`）**：已有实例升级时自动执行幂等迁移，为 `users` 表追加可空列 `locale TEXT`（`NULL` 表示跟随浏览器语言，合法值为 `'zh-CN'` 或 `'en'`）。若升级后需要回退到旧版本代码，需先回退 `_system_meta.schema_version` 或使用升级前备份的 SQLite 文件。
+>
+> **Schema Migration v3（`page_shares`）**：新增单页公开只读分享表；`token_hash` 为 SHA-256 hex 唯一索引，`token_enc` 使用实例 `MASTER_KEY` 进行 AES-256-GCM 加密保存以支持所有者再次复制链接；`.airnote` v1 备份归档不包含 `page_shares`，执行 `overwrite` 覆盖导入时会清空当前实例的 `page_shares`，`merge` 合并导入保持现有分享不变；页面移入回收站或被删除时自动删除对应分享记录。
 
 ---
 
@@ -277,6 +294,12 @@ CREATE INDEX idx_audit_logs_created ON audit_logs(created_at DESC);
 - `GET /api/pages/quick-search?q=...` — 轻量页面快速筛选
 - `GET /api/search?q=...` — 当前用户隔离范围内的 FTS5 全文搜索
 - `GET/POST /api/pages/:pageId/attachments`、`GET/DELETE /api/attachments/:id`
+- `GET/PUT/DELETE /api/pages/:id/share`、`POST /api/pages/:id/share/regenerate` — 单页公开只读分享配置与令牌轮换（强制校验登录态、页面归属及乐观并发版本 `expectedShareId` / `expectedUpdatedAt`）
+
+### 公开只读分享（`/api/shares/*`，无需登录态）
+- `POST /api/shares/access` — 请求体传入 `{ token }`（URL `#token` 片段不进入 HTTP 访问日志），校验分享有效、未过期、页面未移入回收站且所有者账号 `active` 后下发 `HttpOnly` HMAC 访问 Cookie（`airnote_sctx_*`）；未设密码或已解锁时返回实时由 TipTap JSON 推导的正文（仅将本页内嵌图片改写为 `/api/shares/media/:shareId/:attachmentId`）及可选附件列表
+- `POST /api/shares/unlock` — 请求体传入 `{ token, password }`，经 `DualDimensionRateLimiter.tryAcquireAttempt()` 并发限流后校验密码并下发 `HttpOnly` HMAC 解锁 Cookie（`airnote_share_*`，绑定 `token_hash` 与 `updated_at`）
+- `GET /api/shares/media/:shareId/:attachmentId` — 强校验 `airnote_sctx_*`（及密码保护时的 `airnote_share_*`）Cookie 与 `attachment.page_id = share.page_id`；关闭 `allow_attachments` 时仅允许正文内嵌的安全光栅图片，非光栅附件继续强制 `Content-Disposition: attachment` 与 `X-Content-Type-Options: nosniff`；`/s` 与 `/api/shares/*` 均下发 `X-Robots-Tag: noindex, nofollow`
 
 ### 管理员控制台（`/api/admin/*`，强校验 `role === 'admin'`）
 - `GET /api/admin/users` — 成员列表（含 2FA 状态、启用状态、最近登录时间，**不含任何笔记统计或内容**）

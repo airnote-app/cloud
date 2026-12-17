@@ -257,3 +257,103 @@ export const updatePageSchema = z.object({
   sortOrder: z.number().int().min(0).optional(),
   expectedUpdatedAt: z.number().int().positive().optional(),
 }).superRefine(checkPageContentSize);
+
+export const MAX_SHARE_EXPIRY_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+
+function validateShareSettings(
+  value: {
+    passwordMode?: 'keep' | 'set' | 'clear';
+    password?: string;
+    expiresAt?: number | null;
+  },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.password !== undefined && value.passwordMode !== 'set') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['passwordMode'],
+      message: 'validation.sharePasswordModeMismatch',
+    });
+  }
+  if (value.passwordMode === 'set' && (!value.password || value.password.length < 4)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['password'],
+      message: 'validation.sharePasswordMin',
+    });
+  }
+  if (value.expiresAt !== undefined && value.expiresAt !== null) {
+    const now = Date.now();
+    if (value.expiresAt <= now) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['expiresAt'],
+        message: 'validation.shareExpiresInPast',
+      });
+    } else if (value.expiresAt > now + MAX_SHARE_EXPIRY_MS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['expiresAt'],
+        message: 'validation.shareExpiresTooFar',
+      });
+    }
+  }
+}
+
+export const upsertPageShareSchema = z
+  .object({
+    passwordMode: z.enum(['keep', 'set', 'clear']).optional().default('keep'),
+    password: z
+      .string()
+      .min(4, 'validation.sharePasswordMin')
+      .max(64, 'validation.sharePasswordMax')
+      .optional(),
+    allowAttachments: z.boolean().optional().default(false),
+    expiresAt: z.number().int().positive().nullable().optional(),
+    expectedShareId: z.string().min(1).nullable(),
+    expectedUpdatedAt: z.number().int().positive().nullable(),
+  })
+  .superRefine((value, ctx) => {
+    if ((value.expectedShareId === null) !== (value.expectedUpdatedAt === null)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['expectedShareId'],
+        message: 'validation.sharePreconditionMismatch',
+      });
+    }
+    validateShareSettings(value, ctx);
+  });
+
+export const regeneratePageShareSchema = z
+  .object({
+    passwordMode: z.enum(['keep', 'set', 'clear']).optional(),
+    password: z
+      .string()
+      .min(4, 'validation.sharePasswordMin')
+      .max(64, 'validation.sharePasswordMax')
+      .optional(),
+    allowAttachments: z.boolean().optional(),
+    expiresAt: z.number().int().positive().nullable().optional(),
+    expectedShareId: z.string().min(1),
+    expectedUpdatedAt: z.number().int().positive(),
+  })
+  .superRefine((value, ctx) => {
+    validateShareSettings(value, ctx);
+  });
+
+export const revokePageShareSchema = z.object({
+  expectedShareId: z.string().min(1),
+  expectedUpdatedAt: z.number().int().positive(),
+});
+
+export const openPublicShareSchema = z.object({
+  token: z.string().min(1, 'validation.shareTokenInvalid').max(256, 'validation.shareTokenInvalid'),
+});
+
+export const unlockPublicShareSchema = z.object({
+  token: z.string().min(1, 'validation.shareTokenInvalid').max(256, 'validation.shareTokenInvalid'),
+  password: z
+    .string()
+    .min(1, 'validation.sharePasswordRequired')
+    .max(64, 'validation.sharePasswordMax'),
+});
