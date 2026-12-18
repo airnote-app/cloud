@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import {
+  movePageSchema,
   updatePageSchema,
   validationErrorDetails,
   validationErrorMessage,
@@ -88,6 +89,11 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
         reason: 'page_or_target',
       });
     }
+    if (result.status === 'invalid') {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid page move target', {
+        reason: result.reason,
+      });
+    }
     if (result.status === 'conflict') {
       return jsonError(
         c,
@@ -99,16 +105,70 @@ export function createPageRoutes(deps: AppDeps): Hono<AppEnv> {
     }
 
     const updated = result.page;
-    emitWorkspaceEvent(deps, c, 'page.updated', {
-      pageId: updated.id,
-      sectionId: updated.sectionId,
-      ...(result.previousSectionId !== updated.sectionId
+    const previousSection =
+      result.previousSectionId !== updated.sectionId
         ? { previousSectionId: result.previousSectionId }
-        : {}),
-      notebookId: updated.notebookId,
-      updatedAt: updated.updatedAt,
-    });
+        : {};
+    if (result.moved) {
+      emitWorkspaceEvent(deps, c, 'pages.moved', {
+        pageId: updated.id,
+        sectionId: updated.sectionId,
+        ...previousSection,
+        notebookId: updated.notebookId,
+      });
+    }
+    if (result.contentUpdated) {
+      emitWorkspaceEvent(deps, c, 'page.updated', {
+        pageId: updated.id,
+        sectionId: updated.sectionId,
+        ...previousSection,
+        notebookId: updated.notebookId,
+        updatedAt: updated.updatedAt,
+      });
+    }
     return c.json({ page: updated });
+  });
+
+  // POST /api/pages/:id/move — change parent page, section and/or position in one step
+  router.post('/:id/move', async (c) => {
+    const body = await c.req.json().catch(() => null);
+    const parsed = movePageSchema.safeParse(body);
+    if (!parsed.success) {
+      return jsonError(
+        c,
+        400,
+        'VALIDATION_ERROR',
+        'Invalid page move payload',
+        validationErrorDetails(parsed.error),
+      );
+    }
+
+    const scoped = createScopedDb(deps.db, c.get('user').id);
+    const result = scoped.movePage(c.req.param('id'), parsed.data);
+    if (result.status === 'not_found') {
+      return jsonError(c, 404, 'NOT_FOUND', 'Page, target section, or parent page not found', {
+        reason: 'page_or_target',
+      });
+    }
+    if (result.status === 'invalid') {
+      return jsonError(c, 400, 'VALIDATION_ERROR', 'Invalid page move target', {
+        reason: result.reason,
+      });
+    }
+
+    const { page, previousSectionId } = result;
+    emitWorkspaceEvent(deps, c, 'pages.moved', {
+      pageId: page.id,
+      sectionId: page.sectionId,
+      ...(previousSectionId !== page.sectionId ? { previousSectionId } : {}),
+      notebookId: page.notebookId,
+    });
+    return c.json({
+      page,
+      pages: result.pages,
+      previousSectionId,
+      movedPageIds: result.movedPageIds,
+    });
   });
 
   // DELETE /api/pages/:id (?permanent=true for hard delete from trash)

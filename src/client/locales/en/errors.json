@@ -94,7 +94,9 @@
       "backup_file_required": "Please select an .airnote backup file to import.",
       "invalid_import_mode": "Invalid import mode.",
       "backup_file_size_invalid": "Backup file is empty or exceeds the 200 MB limit.",
-      "invalid_pagination": "Invalid pagination parameters."
+      "invalid_pagination": "Invalid pagination parameters.",
+      "invalid_parent": "Can’t move the page there: the new parent must be a top-level page in the same section, not the page itself or one of its subpages.",
+      "invalid_anchor": "The target position has changed. Refresh and try again."
     }
   },
   "validation": {

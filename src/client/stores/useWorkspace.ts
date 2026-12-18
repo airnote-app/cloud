@@ -9,6 +9,8 @@ import {
   type SectionItem,
   type WorkspaceEvent,
 } from '@shared/types';
+import { groupPageOrder } from '@shared/page-order';
+import { SendCancelledError, createOrderedSendQueue } from '@client/utils/orderedSendQueue';
 import { ApiError, eventsApi, getClientId, notesApi, sharesApi } from '@client/api/client';
 import i18n from '@client/i18n';
 import { getErrorMessage } from '@client/i18n/errors';
@@ -30,6 +32,28 @@ export interface RemoteConflictState {
   serverPage: PageDetail | null;
   permanent?: boolean;
   detectedAt: number;
+}
+
+export interface PageMoveRequest {
+  sectionId?: string;
+  parentPageId: string | null;
+  beforeId?: string;
+  afterId?: string;
+}
+
+/** Copies a page's tree position (section, parent, order) from a fresher summary */
+function withPagePlacement(prev: PageDetail, next: PageSummary): PageDetail {
+  return {
+    ...prev,
+    sectionId: next.sectionId,
+    notebookId: next.notebookId,
+    parentPageId: next.parentPageId,
+    sortOrder: next.sortOrder,
+    sectionName: next.sectionName ?? prev.sectionName,
+    sectionColor: next.sectionColor ?? prev.sectionColor,
+    notebookName: next.notebookName ?? prev.notebookName,
+    notebookIcon: next.notebookIcon ?? prev.notebookIcon,
+  };
 }
 
 function buildContentJsonFromText(text: string): string {
@@ -193,6 +217,21 @@ export function useWorkspace(
   const activePageIdRef = useRef(activePageId);
   activePageIdRef.current = activePageId;
   const activePageRef = useRef(activePage);
+  // Bumped by every move/reorder of the page list, and by any other action that writes a fresh
+  // list from the server, so a slow move/reorder response cannot overwrite a newer list
+  const pageListMutationSeqRef = useRef(0);
+  // Moves/reorders still in flight, and whether any of their responses was skipped as stale
+  const pageListPendingRef = useRef(0);
+  const pageListSkippedRef = useRef(false);
+  // Bumped each time a move/reorder settles: with the counter above, a list read can tell
+  // whether one started or finished while it was in flight
+  const pageListSettledSeqRef = useRef(0);
+  // Moves/reorders reach the server in the order the user made them (see reservePageListTurn)
+  const pageListSendQueueRef = useRef<ReturnType<typeof createOrderedSendQueue> | null>(null);
+  // Latest remote placement lookup of the open page; an older one that answers late is dropped
+  const placementSeqRef = useRef(0);
+  const pagesRef = useRef(pages);
+  pagesRef.current = pages;
   activePageRef.current = activePage;
   const syncStatusRef = useRef(syncStatus);
   syncStatusRef.current = syncStatus;
@@ -830,6 +869,24 @@ export function useWorkspace(
     [isSessionAlive, refreshGlobalMeta, reportError],
   );
 
+  // For actions other than move/reorder that show a fresh list: if a move/reorder settled
+  // while reading, the list read may predate it, so read again. Claiming the list makes a
+  // move/reorder still in flight skip its response and catch up once all settle.
+  const readPageListForWrite = useCallback(async (sectionId: string) => {
+    for (let attempt = 0; ; attempt += 1) {
+      const startSeq = pageListMutationSeqRef.current;
+      const startSettled = pageListSettledSeqRef.current;
+      const { pages: fresh } = await notesApi.listPages(sectionId);
+      const unchanged =
+        pageListMutationSeqRef.current === startSeq &&
+        pageListSettledSeqRef.current === startSettled;
+      if (unchanged || attempt >= 2) {
+        pageListMutationSeqRef.current += 1;
+        return fresh;
+      }
+    }
+  }, []);
+
   const createPage = useCallback(
     async (sectionId: string, parentPageId: string | null = null) => {
       const reqEpoch = drainRef.current.getSessionEpoch();
@@ -849,7 +906,7 @@ export function useWorkspace(
           if (!isSessionAlive(reqEpoch)) return null;
           setSections(nextSecs);
         }
-        const { pages: nextPages } = await notesApi.listPages(sectionId);
+        const nextPages = await readPageListForWrite(sectionId);
         if (!isSessionAlive(reqEpoch)) return null;
         setActiveSectionId(sectionId);
         setPages(nextPages);
@@ -881,7 +938,15 @@ export function useWorkspace(
         return null;
       }
     },
-    [activeNotebookId, ensureSavedBeforeAction, isSessionAlive, refreshGlobalMeta, onToast, reportError],
+    [
+      activeNotebookId,
+      ensureSavedBeforeAction,
+      isSessionAlive,
+      refreshGlobalMeta,
+      readPageListForWrite,
+      onToast,
+      reportError,
+    ],
   );
 
   const togglePinPage = useCallback(
@@ -917,43 +982,266 @@ export function useWorkspace(
     [isSessionAlive, onToast, reportError],
   );
 
-  const movePageToSection = useCallback(
-    async (pageId: string, targetSectionId: string) => {
-      const reqEpoch = drainRef.current.getSessionEpoch();
-      try {
-        if (!(await ensureSavedBeforeAction())) return null;
-        if (!isSessionAlive(reqEpoch)) return null;
-        const { page } = await notesApi.updatePage(pageId, { sectionId: targetSectionId });
-        if (!isSessionAlive(reqEpoch)) return null;
-        await refreshGlobalMeta();
-        if (!isSessionAlive(reqEpoch)) return null;
-        if (activeNotebookId) {
-          const { sections: nextSecs } = await notesApi.listSections(activeNotebookId);
-          if (!isSessionAlive(reqEpoch)) return null;
-          setSections(nextSecs);
-        }
-        if (activeSectionId) {
-          const { pages: nextPages } = await notesApi.listPages(activeSectionId);
-          if (!isSessionAlive(reqEpoch)) return null;
-          setPages(nextPages);
-          if (activePageId === pageId && activeSectionId !== targetSectionId) {
-            await loadPageDetail(nextPages[0]?.id ?? null);
+  // Once overlapping moves/reorders have all settled, re-read from the server what a skipped
+  // (stale) response may have carried: the section's list and the open page's position
+  const reconcileAfterPageListMutations = useCallback(async () => {
+    const reqEpoch = drainRef.current.getSessionEpoch();
+    const curSecId = activeSectionIdRef.current;
+    // Logged out or moved on to another section: that load is fresh, nothing to catch up
+    const gone = () => !isSessionAlive(reqEpoch) || activeSectionIdRef.current !== curSecId;
+    try {
+      for (;;) {
+        const startSeq = pageListMutationSeqRef.current;
+        const superseded = () => pageListMutationSeqRef.current !== startSeq;
+        const fresh = curSecId ? (await notesApi.listPages(curSecId)).pages : null;
+        const active = activePageRef.current;
+        const page =
+          active && !gone() && !superseded() ? (await notesApi.getPage(active.id)).page : null;
+        if (gone()) return;
+        if (superseded()) {
+          // The list changed again while reading. A move/reorder still running catches up
+          // when it ends; if it has already ended, read again now
+          if (pageListPendingRef.current > 0) {
+            pageListSkippedRef.current = true;
+            return;
           }
+          continue;
         }
-        if (isSessionAlive(reqEpoch)) {
+        if (fresh) setPages(fresh);
+        if (!page || activePageIdRef.current !== page.id || page.isDeleted) return;
+        setActivePage((prev) => (prev && prev.id === page.id ? withPagePlacement(prev, page) : prev));
+        // This device moved the open page out of the section on screen: as after a single move,
+        // stay in the section and open its first page
+        if (curSecId && page.sectionId !== curSecId) {
+          await loadPageDetail(fresh?.[0]?.id ?? null);
+        }
+        return;
+      }
+    } catch {
+      // Background catch-up only; the next sidebar refresh will retry
+    }
+  }, [isSessionAlive, loadPageDetail]);
+
+  // Takes a place in the send queue at the moment the user acts, before any save it waits for:
+  // the next drag is planned on this one's optimistic result, so it must reach the server
+  // after it, and be dropped if this one is not sent or fails
+  const reservePageListTurn = useCallback(() => {
+    pageListSendQueueRef.current ??= createOrderedSendQueue();
+    return pageListSendQueueRef.current.reserve();
+  }, []);
+
+  const beginPageListMutation = useCallback(() => {
+    pageListPendingRef.current += 1;
+    return ++pageListMutationSeqRef.current;
+  }, []);
+
+  const endPageListMutation = useCallback(
+    (skippedStaleResponse: boolean) => {
+      if (skippedStaleResponse) pageListSkippedRef.current = true;
+      pageListPendingRef.current -= 1;
+      pageListSettledSeqRef.current += 1;
+      if (pageListPendingRef.current === 0 && pageListSkippedRef.current) {
+        pageListSkippedRef.current = false;
+        void reconcileAfterPageListMutations();
+      }
+    },
+    [reconcileAfterPageListMutations],
+  );
+
+  const movePage = useCallback(
+    async (
+      pageId: string,
+      target: PageMoveRequest,
+      options?: { optimisticPages?: PageSummary[] },
+    ) => {
+      const reqEpoch = drainRef.current.getSessionEpoch();
+      const turn = reservePageListTurn();
+      let mutationSeq = -1;
+      const isLatestMutation = () => pageListMutationSeqRef.current === mutationSeq;
+      let appliedOptimistic = false;
+      let skippedStale = false;
+      // The list as shown before the optimistic update, and its section: restored if the move
+      // fails offline while that section is still on screen
+      let listBefore: PageSummary[] | null = null;
+      let listBeforeSecId: string | null = null;
+      // Set once the server has accepted the move: a later refresh failing does not undo it
+      let committed: Awaited<ReturnType<typeof notesApi.movePage>> | null = null;
+      const toastMoved = (res: NonNullable<typeof committed>) => {
+        const { page } = res;
+        if (res.previousSectionId !== page.sectionId) {
           onToast(
             i18n.t('workspace:toast.pageMoved', {
               sectionName: page.sectionName || i18n.t('workspace:section.targetFallback'),
             }),
           );
+        } else if (page.parentPageId) {
+          const parentTitle = res.pages.find((p) => p.id === page.parentPageId)?.title;
+          onToast(
+            i18n.t('workspace:toast.pageNested', {
+              title: parentTitle || i18n.t('workspace:page.untitled'),
+            }),
+          );
+        } else {
+          onToast(i18n.t('workspace:toast.pagePromoted'));
         }
-        return page;
+      };
+      try {
+        // Show the result at once, before waiting for a draft save: a next drag must be planned
+        // on this one's result, as its request will also be sent after this one
+        mutationSeq = beginPageListMutation();
+        if (options?.optimisticPages) {
+          listBefore = pagesRef.current;
+          listBeforeSecId = activeSectionIdRef.current;
+          setPages(options.optimisticPages);
+          appliedOptimistic = true;
+        }
+        if (!(await ensureSavedBeforeAction()) || !isSessionAlive(reqEpoch)) {
+          // Not sent, so drop what was queued on top of it too. Take the optimistic tree back,
+          // or, if a later move/reorder already owns the list, re-read it once all settle.
+          turn.abort();
+          if (isSessionAlive(reqEpoch)) {
+            skippedStale = true;
+            if (
+              appliedOptimistic &&
+              isLatestMutation() &&
+              listBefore &&
+              activeSectionIdRef.current === listBeforeSecId
+            ) {
+              setPages(listBefore);
+            }
+          }
+          return null;
+        }
+        const res = await turn.send(() => {
+          // Queued behind slow requests: the user may have logged out (or in again) meanwhile
+          if (!isSessionAlive(reqEpoch)) return Promise.reject(new SendCancelledError());
+          return notesApi.movePage(pageId, target);
+        });
+        committed = res;
+        if (!isSessionAlive(reqEpoch)) return null;
+        const { page } = res;
+        const crossSection = res.previousSectionId !== page.sectionId;
+
+        const curSecId = activeSectionIdRef.current;
+        let nextPages: PageSummary[] | null = null;
+        if (curSecId === page.sectionId) {
+          nextPages = res.pages;
+        } else if (curSecId) {
+          nextPages = (await notesApi.listPages(curSecId)).pages;
+          if (!isSessionAlive(reqEpoch)) return null;
+          // Switched section meanwhile: that load already owns the list
+          if (activeSectionIdRef.current !== curSecId) nextPages = null;
+        }
+        // A later move or reorder already owns the list; once all settle, the skipped
+        // result is re-read from the server (endPageListMutation)
+        if (nextPages) {
+          if (isLatestMutation()) setPages(nextPages);
+          else skippedStale = true;
+        }
+
+        if (crossSection) {
+          await refreshGlobalMeta();
+          if (!isSessionAlive(reqEpoch)) return null;
+          const nbId = activeNotebookIdRef.current;
+          if (nbId) {
+            const { sections: nextSecs } = await notesApi.listSections(nbId);
+            if (!isSessionAlive(reqEpoch)) return null;
+            setSections(nextSecs);
+          }
+        }
+
+        // The move leaves updated_at alone, so only the open page's tree position needs syncing.
+        // Like the list, only the latest move/reorder may touch it, or a slow response could undo a newer one.
+        const active = activePageRef.current;
+        if (active && !isLatestMutation()) skippedStale = true;
+        if (active && isLatestMutation()) {
+          const placed = res.pages.find((p) => p.id === active.id);
+          if (placed) {
+            setActivePage((prev) =>
+              prev && prev.id === placed.id ? withPagePlacement(prev, placed) : prev,
+            );
+          }
+          if (
+            res.movedPageIds.includes(active.id) &&
+            crossSection &&
+            curSecId &&
+            curSecId !== page.sectionId
+          ) {
+            await loadPageDetail(nextPages?.[0]?.id ?? null);
+            if (!isSessionAlive(reqEpoch)) return null;
+          }
+        }
+
+        toastMoved(res);
+        return res;
       } catch (err) {
-        if (isSessionAlive(reqEpoch)) reportError(err, 'workspace:errors.movePage');
+        if (!isSessionAlive(reqEpoch)) return null;
+        if (committed) {
+          // The move is done; only refreshing around it failed. Report it as done (a retry
+          // would move the page again) and re-read the list once all moves settle.
+          skippedStale = true;
+          toastMoved(committed);
+          if (committed.previousSectionId !== committed.page.sectionId) {
+            // Section counts and pinned entries still point at the old section: retry them
+            void (async () => {
+              try {
+                await refreshGlobalMeta();
+                const nbId = activeNotebookIdRef.current;
+                if (!nbId || !isSessionAlive(reqEpoch)) return;
+                const { sections: nextSecs } = await notesApi.listSections(nbId);
+                if (isSessionAlive(reqEpoch) && activeNotebookIdRef.current === nbId) {
+                  setSections(nextSecs);
+                }
+              } catch {
+                // Next sidebar refresh catches up
+              }
+            })();
+          }
+          return committed;
+        }
+        // Dropped because an earlier move/reorder failed: that one already reported it
+        if (!(err instanceof SendCancelledError)) reportError(err, 'workspace:errors.movePage');
+        const curSecId = activeSectionIdRef.current;
+        if (appliedOptimistic && !isLatestMutation()) skippedStale = true;
+        if (appliedOptimistic && curSecId && isLatestMutation()) {
+          const { pages: fresh } = await notesApi.listPages(curSecId).catch(() => ({ pages: null }));
+          if (
+            isSessionAlive(reqEpoch) &&
+            isLatestMutation() &&
+            activeSectionIdRef.current === curSecId
+          ) {
+            // Still offline: at least drop the tree the server never accepted
+            const rollback = fresh ?? (listBeforeSecId === curSecId ? listBefore : null);
+            if (rollback) setPages(rollback);
+          } else if (isSessionAlive(reqEpoch)) {
+            // Another move/reorder took the list while re-reading (it may even have been
+            // dropped without touching it): leave the rollback to the catch-up once all settle
+            skippedStale = true;
+          }
+        }
         return null;
+      } finally {
+        turn.release();
+        if (mutationSeq !== -1) endPageListMutation(skippedStale);
       }
     },
-    [activeNotebookId, activeSectionId, activePageId, ensureSavedBeforeAction, isSessionAlive, refreshGlobalMeta, loadPageDetail, onToast, reportError],
+    [
+      ensureSavedBeforeAction,
+      isSessionAlive,
+      refreshGlobalMeta,
+      loadPageDetail,
+      onToast,
+      reportError,
+      reservePageListTurn,
+      beginPageListMutation,
+      endPageListMutation,
+    ],
+  );
+
+  const movePageToSection = useCallback(
+    (pageId: string, targetSectionId: string) =>
+      movePage(pageId, { sectionId: targetSectionId, parentPageId: null }),
+    [movePage],
   );
 
   const softDeletePage = useCallback(
@@ -972,7 +1260,7 @@ export function useWorkspace(
           setSections(nextSecs);
         }
         if (activeSectionId) {
-          const { pages: nextPages } = await notesApi.listPages(activeSectionId);
+          const nextPages = await readPageListForWrite(activeSectionId);
           if (!isSessionAlive(reqEpoch)) return false;
           setPages(nextPages);
           if (activePageId === pageId) {
@@ -991,7 +1279,7 @@ export function useWorkspace(
         return false;
       }
     },
-    [activeNotebookId, activeSectionId, activePageId, ensureSavedBeforeAction, isSessionAlive, refreshGlobalMeta, loadPageDetail, onToast, reportError],
+    [activeNotebookId, activeSectionId, activePageId, ensureSavedBeforeAction, isSessionAlive, refreshGlobalMeta, readPageListForWrite, loadPageDetail, onToast, reportError],
   );
 
   const restorePage = useCallback(
@@ -1008,7 +1296,7 @@ export function useWorkspace(
           setSections(nextSecs);
         }
         if (activeSectionId === page.sectionId) {
-          const { pages: nextPages } = await notesApi.listPages(activeSectionId);
+          const nextPages = await readPageListForWrite(activeSectionId);
           if (!isSessionAlive(reqEpoch)) return null;
           setPages(nextPages);
         }
@@ -1023,7 +1311,7 @@ export function useWorkspace(
         return null;
       }
     },
-    [activeNotebookId, activeSectionId, isSessionAlive, refreshGlobalMeta, onToast, reportError],
+    [activeNotebookId, activeSectionId, isSessionAlive, refreshGlobalMeta, readPageListForWrite, onToast, reportError],
   );
 
   const permanentDeletePage = useCallback(
@@ -1062,6 +1350,21 @@ export function useWorkspace(
   const reorderPages = useCallback(
     async (sectionId: string, orderedIds: string[]) => {
       const reqEpoch = drainRef.current.getSessionEpoch();
+      const turn = reservePageListTurn();
+      const mutationSeq = beginPageListMutation();
+      let skippedStale = false;
+      // Apply a response only if no later move/reorder started and the section is still shown
+      const mayWriteList = () => {
+        const ok =
+          isSessionAlive(reqEpoch) &&
+          pageListMutationSeqRef.current === mutationSeq &&
+          activeSectionIdRef.current === sectionId;
+        // A logged-out or switched session has nothing to catch up on
+        if (!ok && isSessionAlive(reqEpoch)) skippedStale = true;
+        return ok;
+      };
+      // The list as shown before the optimistic update, restored if the reorder fails offline
+      const listBefore = pagesRef.current;
       // Optimistic local update for snappy drag-and-drop
       setPages((prev) => {
         const byId = new Map(prev.map((p) => [p.id, p]));
@@ -1073,21 +1376,31 @@ export function useWorkspace(
         for (const p of prev) {
           if (!orderedIds.includes(p.id)) next.push(p);
         }
-        return next;
+        // Mirror the server: subpages always stay directly under their parent
+        const nextById = new Map(next.map((p) => [p.id, p]));
+        return groupPageOrder(next).map((id) => nextById.get(id)!);
       });
       try {
-        const res = await notesApi.reorderPages(sectionId, orderedIds);
-        if (!isSessionAlive(reqEpoch)) return;
-        setPages(res.pages);
+        const res = await turn.send(() => {
+          // Queued behind slow requests: the user may have logged out (or in again) meanwhile
+          if (!isSessionAlive(reqEpoch)) return Promise.reject(new SendCancelledError());
+          return notesApi.reorderPages(sectionId, orderedIds);
+        });
+        if (mayWriteList()) setPages(res.pages);
       } catch (err) {
         if (!isSessionAlive(reqEpoch)) return;
-        reportError(err, 'workspace:errors.reorderPages');
-        const { pages: fresh } = await notesApi.listPages(sectionId).catch(() => ({ pages: [] }));
-        if (!isSessionAlive(reqEpoch)) return;
-        setPages(fresh);
+        if (!(err instanceof SendCancelledError)) {
+          reportError(err, 'workspace:errors.reorderPages');
+        }
+        if (!mayWriteList()) return;
+        const { pages: fresh } = await notesApi.listPages(sectionId).catch(() => ({ pages: null }));
+        if (mayWriteList()) setPages(fresh ?? listBefore);
+      } finally {
+        turn.release();
+        endPageListMutation(skippedStale);
       }
     },
-    [isSessionAlive, reportError],
+    [isSessionAlive, reportError, reservePageListTurn, beginPageListMutation, endPageListMutation],
   );
 
   // ==================== Multi-device Realtime Sync (SSE) ====================
@@ -1146,26 +1459,45 @@ export function useWorkspace(
       const nbStillExists = curNbId && nextNbs.some((n) => n.id === curNbId);
       if (nbStillExists) {
         const { sections: nextSecs } = await notesApi.listSections(curNbId);
-        if (!isSessionAlive(syncEpoch)) return;
+        // Navigated meanwhile (e.g. followed the open page to another section): that load is newer
+        if (!isSessionAlive(syncEpoch) || activeNotebookIdRef.current !== curNbId) return;
         setSections(nextSecs);
         const secStillExists = curSecId && nextSecs.some((s) => s.id === curSecId);
         if (secStillExists) {
+          const startSeq = pageListMutationSeqRef.current;
+          const startSettled = pageListSettledSeqRef.current;
           const { pages: nextPages } = await notesApi.listPages(curSecId);
           if (!isSessionAlive(syncEpoch)) return;
-          setPages(
-            hasDraft
-              ? nextPages.map((p) => {
-                  const d = pendingByPageId.get(p.id);
-                  return d
-                    ? {
-                        ...p,
-                        title: d.title,
-                        preview: d.contentText.replace(/\s+/g, ' ').trim().slice(0, 120),
-                      }
-                    : p;
-                })
-              : nextPages,
-          );
+          // Skip the list (not the rest of the sync) if it is no longer the newest: the user
+          // switched section, or a local move/reorder ran during the read and its own result
+          // (or the catch-up after it) is newer
+          const listSuperseded =
+            activeSectionIdRef.current !== curSecId ||
+            pageListPendingRef.current > 0 ||
+            pageListMutationSeqRef.current !== startSeq ||
+            pageListSettledSeqRef.current !== startSettled;
+          if (pageListPendingRef.current > 0) {
+            pageListSkippedRef.current = true;
+          } else if (listSuperseded && activeSectionIdRef.current === curSecId) {
+            // The overlapping change already settled: read once more so this refresh's news lands
+            void reconcileAfterPageListMutations();
+          }
+          if (!listSuperseded) {
+            setPages(
+              hasDraft
+                ? nextPages.map((p) => {
+                    const d = pendingByPageId.get(p.id);
+                    return d
+                      ? {
+                          ...p,
+                          title: d.title,
+                          preview: d.contentText.replace(/\s+/g, ' ').trim().slice(0, 120),
+                        }
+                      : p;
+                  })
+                : nextPages,
+            );
+          }
         } else if (curSecId && !hasDraft && !isEditorActive()) {
           const fallbackSecId = nextSecs[0]?.id ?? null;
           setActiveSectionId(fallbackSecId);
@@ -1227,7 +1559,7 @@ export function useWorkspace(
     } catch {
       // Quietly ignore transient network hiccups during background refresh
     }
-  }, [refreshGlobalMeta, selectNotebook]);
+  }, [refreshGlobalMeta, selectNotebook, reconcileAfterPageListMutations]);
 
   const scheduleSidebarRefresh = useCallback(() => {
     if (sidebarRefreshTimerRef.current !== null) {
@@ -1310,6 +1642,44 @@ export function useWorkspace(
     [isSessionAlive, loadPageDetail, onToast, syncSidebarQuietly],
   );
 
+  // A move on another device keeps updated_at, so pull only the open page's tree position
+  const refreshActivePagePlacement = useCallback(async () => {
+    const pageId = activePageIdRef.current;
+    if (!pageId) return;
+    const reqEpoch = drainRef.current.getSessionEpoch();
+    const lookupSeq = ++placementSeqRef.current;
+    const startNbId = activeNotebookIdRef.current;
+    const startSecId = activeSectionIdRef.current;
+    try {
+      const { page } = await notesApi.getPage(pageId);
+      if (
+        !isSessionAlive(reqEpoch) ||
+        activePageIdRef.current !== pageId ||
+        placementSeqRef.current !== lookupSeq
+      ) {
+        return;
+      }
+      setActivePage((prev) => (prev && prev.id === page.id ? withPagePlacement(prev, page) : prev));
+      if (page.isDeleted || page.sectionId === activeSectionIdRef.current) return;
+      // The user navigated while this was in flight: do not pull them back
+      if (
+        activeNotebookIdRef.current !== startNbId ||
+        activeSectionIdRef.current !== startSecId
+      ) {
+        return;
+      }
+      // The open page now lives in another section: follow it, so the list, the editor and
+      // "add subpage" all point at the same section. The open page itself is not reloaded.
+      if (page.notebookId !== activeNotebookIdRef.current) {
+        await selectNotebook(page.notebookId, page.sectionId, page.id);
+      } else {
+        await loadSectionPages(page.sectionId, page.id);
+      }
+    } catch {
+      // A deleted page is handled by its own event; ignore transient failures here
+    }
+  }, [isSessionAlive, loadSectionPages, selectNotebook]);
+
   const checkActivePageRemoteUpdate = useCallback(
     async (targetPageId?: string | null, hintUpdatedAt?: number) => {
       const reqEpoch = drainRef.current.getSessionEpoch();
@@ -1368,6 +1738,7 @@ export function useWorkspace(
                 ...prev,
                 isPinned: serverPage.isPinned,
                 sectionId: serverPage.sectionId,
+                parentPageId: serverPage.parentPageId,
                 notebookId: serverPage.notebookId,
                 sectionName: serverPage.sectionName ?? prev.sectionName,
                 sectionColor: serverPage.sectionColor ?? prev.sectionColor,
@@ -1521,6 +1892,8 @@ export function useWorkspace(
     const catchUp = () => {
       scheduleSidebarRefresh();
       void checkActivePageRemoteUpdate();
+      // A move missed while offline keeps updated_at, so the check above would not see it
+      void refreshActivePagePlacement();
       setShareProbeSeq((prev) => prev + 1);
       void refreshActivePageShare(activePageRef.current?.id ?? null);
     };
@@ -1543,6 +1916,19 @@ export function useWorkspace(
     const handleWorkspaceEvent = (event: WorkspaceEvent) => {
       if (event.sourceClientId && event.sourceClientId === myClientId) {
         return;
+      }
+      // Another device changed the page tree while a local move/reorder is in flight: its
+      // response may predate that change, so skip it and re-read once all have settled
+      if (
+        pageListPendingRef.current > 0 &&
+        (event.type === 'pages.moved' ||
+          event.type === 'pages.reordered' ||
+          event.type === 'page.created' ||
+          event.type === 'page.deleted' ||
+          // a restore from the trash arrives as page.updated
+          event.type === 'page.updated')
+      ) {
+        pageListMutationSeqRef.current += 1;
       }
 
       switch (event.type) {
@@ -1567,6 +1953,25 @@ export function useWorkspace(
           setShareChangeEvent((prev) => ({ pageId: event.pageId ?? null, seq: prev.seq + 1 }));
           if (!event.pageId || event.pageId === activePageRef.current?.id) {
             void refreshActivePageShare(activePageRef.current?.id ?? null);
+          }
+          break;
+        case 'pages.moved':
+          scheduleSidebarRefresh();
+          {
+            // Besides the open page and its parent, a move can carry pages from older, deeper
+            // trees along: re-check the open page whenever its section is involved
+            const open = activePageRef.current;
+            if (event.pageId && event.pageId === activePageIdRef.current) {
+              void refreshActivePagePlacement();
+            } else if (
+              open &&
+              (event.pageId === open.id ||
+                event.pageId === open.parentPageId ||
+                event.sectionId === open.sectionId ||
+                event.previousSectionId === open.sectionId)
+            ) {
+              void refreshActivePagePlacement();
+            }
           }
           break;
         case 'page.created':
@@ -1730,6 +2135,7 @@ export function useWorkspace(
     realtimeTransport,
     checkActivePageRemoteUpdate,
     handleRemoteActivePageDeleted,
+    refreshActivePagePlacement,
     scheduleSidebarRefresh,
   ]);
 
@@ -1807,6 +2213,7 @@ export function useWorkspace(
     reorderSections,
     createPage,
     togglePinPage,
+    movePage,
     movePageToSection,
     softDeletePage,
     restorePage,

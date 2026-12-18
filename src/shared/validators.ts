@@ -258,6 +258,13 @@ export const updatePageSchema = z.object({
   expectedUpdatedAt: z.number().int().positive().optional(),
 }).superRefine(checkPageContentSize);
 
+export const movePageSchema = z.object({
+  sectionId: z.string().min(1).optional(),
+  parentPageId: z.string().min(1).nullable(),
+  beforeId: z.string().min(1).optional(),
+  afterId: z.string().min(1).optional(),
+});
+
 export const MAX_SHARE_EXPIRY_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 
 function validateShareSettings(

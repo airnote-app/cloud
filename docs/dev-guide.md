@@ -108,7 +108,7 @@ AirNote/
 - **笔记与检索（全部强校验登录态与 `user_id`）**：
   - `GET/POST /api/notebooks`、`POST /api/notebooks/reorder`、`PATCH/DELETE /api/notebooks/:id`
   - `GET /api/sections`、`GET/POST /api/notebooks/:nbId/sections`、`POST /api/notebooks/:nbId/sections/reorder`、`PATCH/DELETE /api/sections/:id`
-  - `GET/POST /api/sections/:secId/pages`、`POST /api/sections/:secId/pages/reorder`、`GET/PATCH/DELETE /api/pages/:id`
+  - `GET/POST /api/sections/:secId/pages`、`POST /api/sections/:secId/pages/reorder`、`GET/PATCH/DELETE /api/pages/:id`、`POST /api/pages/:id/move`
   - `GET /api/pages/pinned`、`GET /api/pages/trash`、`DELETE /api/pages/trash/empty`、`GET /api/pages/quick-search?q=...`
   - `GET /api/search?q=...`
   - `GET/POST /api/pages/:pageId/attachments`、`GET/DELETE /api/attachments/:id`

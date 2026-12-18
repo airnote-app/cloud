@@ -95,6 +95,63 @@ describe('Cloudflare Durable Object runtime (real workerd + SQLite DO)', () => {
     expect(other.results).toEqual([]);
   });
 
+  it('moves pages between parents in DO SQLite, keeping the tree two levels deep', async () => {
+    const admin = await setupAdmin();
+    const secId = await firstSectionId(admin);
+    const parentId = await createPage(admin, 'P');
+    const childRes = await api(`/api/sections/${secId}/pages`, {
+      method: 'POST',
+      session: admin,
+      json: { title: 'c', parentPageId: parentId },
+    });
+    expect(childRes.status).toBe(201);
+    const childId = (await childRes.json<{ page: { id: string } }>()).page.id;
+    const otherId = await createPage(admin, 'Q');
+
+    const moveRes = await api(`/api/pages/${parentId}/move`, {
+      method: 'POST',
+      session: admin,
+      json: { parentPageId: otherId },
+    });
+    expect(moveRes.status).toBe(200);
+    const parents = await sql<{ id: string; parent_page_id: string | null }>(
+      'SELECT id, parent_page_id FROM pages WHERE id IN (?, ?)',
+      parentId,
+      childId,
+    );
+    expect(parents.every((r) => r.parent_page_id === otherId)).toBe(true);
+
+    // PATCH runs the move inside its own transaction; an invalid target must change nothing
+    expect(
+      await statusOf(
+        api(`/api/pages/${otherId}`, {
+          method: 'PATCH',
+          session: admin,
+          json: { title: 'renamed', parentPageId: childId },
+        }),
+      ),
+    ).toBe(400);
+    const [other] = await sql<{ title: string; parent_page_id: string | null }>(
+      'SELECT title, parent_page_id FROM pages WHERE id = ?',
+      otherId,
+    );
+    expect(other).toEqual({ title: 'Q', parent_page_id: null });
+
+    expect(
+      await statusOf(
+        api(`/api/pages/${childId}`, { method: 'PATCH', session: admin, json: { parentPageId: null } }),
+      ),
+    ).toBe(200);
+    const { pages } = await (
+      await api(`/api/sections/${secId}/pages`, { session: admin })
+    ).json<{ pages: Array<{ id: string; parentPageId: string | null }> }>();
+    const ids = pages.map((p) => p.id);
+    expect(pages.find((p) => p.id === childId)!.parentPageId).toBeNull();
+    // Q's group (Q, P) stays together and the promoted page follows it
+    expect(ids.indexOf(parentId)).toBe(ids.indexOf(otherId) + 1);
+    expect(ids.indexOf(childId)).toBe(ids.indexOf(parentId) + 1);
+  });
+
   it('rejects page content above 6 MB (DO row limit is 8 MB)', async () => {
     const admin = await setupAdmin();
     const pageId = await createPage(admin, 'big');

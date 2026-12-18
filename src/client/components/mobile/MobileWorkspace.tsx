@@ -30,7 +30,9 @@ import {
   tiptapJsonToMarkdown,
 } from '@client/utils/markdown';
 import {
+  buildPageNestingInfo,
   buildPageTreeState,
+  isNestedPage,
   loadExpandedParentIds,
   saveExpandedParentIds,
 } from '@client/utils/pageTree';
@@ -79,7 +81,10 @@ export function MobileWorkspace({
   const [trashSheetOpen, setTrashSheetOpen] = useState(false);
   const [sectionGridOpen, setSectionGridOpen] = useState(false);
   const [actionPage, setActionPage] = useState<PageSummary | null>(null);
-  const [moveTargetPage, setMoveTargetPage] = useState<PageSummary | null>(null);
+  const [moveDialog, setMoveDialog] = useState<{
+    page: PageSummary;
+    initialSectionId?: string;
+  } | null>(null);
   const [shareDialogState, setShareDialogState] = useState<{
     page: PageSummary;
     draftUnsavedWarning: boolean;
@@ -195,6 +200,25 @@ export function MobileWorkspace({
     () => buildPageTreeState(pages, expandedParentIds),
     [pages, expandedParentIds],
   );
+  const pageNesting = useMemo(() => buildPageNestingInfo(pages), [pages]);
+
+  const loadSectionPages = useCallback(
+    async (sectionId: string) => (await notesApi.listPages(sectionId)).pages,
+    [],
+  );
+
+  const handleMovePage = async (
+    pageId: string,
+    target: { sectionId?: string; parentPageId: string | null },
+  ) => {
+    const res = await workspace.movePage(pageId, target);
+    if (!res) return;
+    if (res.page.parentPageId) ensureParentExpanded(res.page.parentPageId);
+    // The open page left the section on screen: go back to the list
+    if (screen === 'editor' && res.previousSectionId !== res.page.sectionId) {
+      onScreenChange('pages');
+    }
+  };
 
   const filteredSections = secFilter.trim()
     ? sections.filter((s) => s.name.toLowerCase().includes(secFilter.trim().toLowerCase()))
@@ -1165,6 +1189,9 @@ export function MobileWorkspace({
           <div
             onClick={(e) => e.stopPropagation()}
             className="crystal-card w-full rounded-t-[30px] p-5 pb-8 space-y-2 animate-crystal"
+            // Up to eight actions: on short (e.g. landscape) screens the sheet scrolls instead of
+            // pushing the top ones off screen. Inline, so it wins over .crystal-card's overflow.
+            style={{ maxHeight: '85vh', overflowY: 'auto', overscrollBehavior: 'contain' }}
           >
             <div className="w-10 h-1 rounded-full mx-auto mb-2 opacity-30" style={{ background: 'var(--text-muted)' }} />
             <div
@@ -1250,12 +1277,42 @@ export function MobileWorkspace({
             >
               {t('workspace:page.shareMenuMobile')}
             </button>
+            {pageNesting.pageIds.has(actionPage.id) &&
+              (isNestedPage(actionPage, pageNesting.pageIds) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = actionPage;
+                    setActionPage(null);
+                    void handleMovePage(target.id, { parentPageId: null });
+                  }}
+                  className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
+                  style={{ background: 'var(--glass-subtle)' }}
+                >
+                  {t('workspace:page.promoteMenu')}
+                </button>
+              ) : (
+                pageNesting.topLevelCount > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = actionPage;
+                      setActionPage(null);
+                      setMoveDialog({ page: target, initialSectionId: target.sectionId });
+                    }}
+                    className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
+                    style={{ background: 'var(--glass-subtle)' }}
+                  >
+                    {t('workspace:page.makeSubpageMenu')}
+                  </button>
+                )
+              ))}
             <button
               type="button"
               onClick={() => {
                 const target = actionPage;
                 setActionPage(null);
-                setMoveTargetPage(target);
+                setMoveDialog({ page: target });
               }}
               className="w-full text-left p-3.5 rounded-2xl text-sm font-semibold cursor-pointer"
               style={{ background: 'var(--glass-subtle)' }}
@@ -1405,17 +1462,20 @@ export function MobileWorkspace({
         />
       )}
 
-      {moveTargetPage && (
+      {moveDialog && (
         <MovePageModal
-          pageTitle={moveTargetPage.title}
-          currentSectionId={moveTargetPage.sectionId}
+          page={moveDialog.page}
+          childCount={
+            pageNesting.pageIds.has(moveDialog.page.id)
+              ? (childCountByParent.get(moveDialog.page.id) ?? 0)
+              : 0
+          }
           notebooks={notebooks}
           allSections={allSections}
-          onClose={() => setMoveTargetPage(null)}
-          onSelectSection={async (targetSecId) => {
-            await workspace.movePageToSection(moveTargetPage.id, targetSecId);
-            if (screen === 'editor') onScreenChange('pages');
-          }}
+          initialSectionId={moveDialog.initialSectionId}
+          loadSectionPages={loadSectionPages}
+          onClose={() => setMoveDialog(null)}
+          onMove={(target) => handleMovePage(moveDialog.page.id, target)}
         />
       )}
 

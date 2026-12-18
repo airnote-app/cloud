@@ -66,7 +66,9 @@
     "copyFailed": "Failed to copy content",
     "saveFailedStayOnPage": "Current page failed to save. Please retry before switching pages.",
     "markdownExported": "✦ Exported \"{{filename}}\"",
-    "markdownExportFailed": "Failed to export Markdown"
+    "markdownExportFailed": "Failed to export Markdown",
+    "pageNested": "✦ Now a subpage of \"{{title}}\"",
+    "pagePromoted": "✦ Moved to top level"
   },
   "notebook": {
     "add": "Add notebook",
@@ -130,8 +132,8 @@
     "emptySection": "No pages in this section yet",
     "emptySectionMobile": "No pages in this section",
     "emptySectionMobileHint": "Tap \"+ Add page\" below to start writing",
-    "moveTitle": "Move to another section",
-    "moveMenu": "⇄ Move to another section",
+    "moveTitle": "Move page",
+    "moveMenu": "⇄ Move page…",
     "currentSection": "Current section",
     "pageCount": "{{count}} pg",
     "pageCountLong": "{{count}} pages",
@@ -164,7 +166,18 @@
     "sharedBadge": "🔗 Publicly shared",
     "visibilityChecking": "Checking visibility...",
     "visibilityUnknown": "⚠ Visibility unknown (retry)",
-    "editPageAria": "Edit page"
+    "editPageAria": "Edit page",
+    "makeSubpageMenu": "↘ Make subpage of…",
+    "promoteMenu": "↖ Move to top level",
+    "moveChooseSection": "Choose a section",
+    "moveChoosePosition": "Choose a position in \"{{sectionName}}\"",
+    "moveBackToSections": "← Choose another section",
+    "moveAsTopLevel": "As a top-level page",
+    "moveAsSubpageHeader": "As a subpage of",
+    "moveCurrentPosition": "Current position",
+    "moveNoParentCandidates": "No page in this section can be a parent.",
+    "moveChildrenHint": "Its subpages ({{count}}) will move under the new parent too.",
+    "dropAsSubpage": "↘ Drop to make a subpage"
   },
   "sidebar": {
     "globalSearch": "Quick search",

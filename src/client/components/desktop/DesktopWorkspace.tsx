@@ -29,14 +29,24 @@ import {
   tiptapJsonToMarkdown,
 } from '@client/utils/markdown';
 import {
+  type PageDropPlan,
+  type PageDropZone,
+  buildPageNestingInfo,
   buildPageTreeState,
-  computeReorderedPageIdsForDrop,
+  computePageDrop,
+  computePageDropAtEnd,
   computeReorderedPageIdsForStep,
+  getPageDropIndicator,
+  getPageDropZone,
+  isNestedPage,
   loadExpandedParentIds,
   saveExpandedParentIds,
 } from '@client/utils/pageTree';
 
 type ListViewMode = 'section' | 'pinned' | 'trash';
+
+/** dragOverPage id for the empty space below the last page row */
+const PAGE_LIST_END = '__page-list-end__';
 
 interface DesktopWorkspaceProps {
   user: AuthUser;
@@ -86,9 +96,13 @@ export function DesktopWorkspace({
     null,
   );
   const [dragPageId, setDragPageId] = useState<string | null>(null);
-  const [dragOverPage, setDragOverPage] = useState<{ id: string; pos: 'before' | 'after' } | null>(
-    null,
-  );
+  const [dragOverPage, setDragOverPage] = useState<{
+    id: string;
+    zone: PageDropZone;
+    plan: PageDropPlan | null;
+    /** The page list the plan was computed from: a realtime refresh makes it stale */
+    source: PageSummary[];
+  } | null>(null);
 
   const toggleNotebookColumn = () => {
     setNotebookColCollapsed((prev) => {
@@ -130,7 +144,10 @@ export function DesktopWorkspace({
     mode: 'create' | 'edit';
     item?: SectionItem;
   } | null>(null);
-  const [moveTargetPage, setMoveTargetPage] = useState<PageSummary | null>(null);
+  const [moveDialog, setMoveDialog] = useState<{
+    page: PageSummary;
+    initialSectionId?: string;
+  } | null>(null);
   const [shareDialogState, setShareDialogState] = useState<{
     page: PageSummary;
     draftUnsavedWarning: boolean;
@@ -220,6 +237,20 @@ export function DesktopWorkspace({
     () => buildPageTreeState(pages, expandedParentIds, pageFilter),
     [pages, expandedParentIds, pageFilter],
   );
+  const pageNesting = useMemo(() => buildPageNestingInfo(pages), [pages]);
+
+  const loadSectionPages = useCallback(
+    async (sectionId: string) => (await notesApi.listPages(sectionId)).pages,
+    [],
+  );
+
+  const handleMovePage = async (
+    pageId: string,
+    target: { sectionId?: string; parentPageId: string | null },
+  ) => {
+    const res = await workspace.movePage(pageId, target);
+    if (res?.page.parentPageId) ensureParentExpanded(res.page.parentPageId);
+  };
 
   const handleAddPage = async (e: MouseEvent) => {
     if (!activeSection) return;
@@ -306,35 +337,90 @@ export function DesktopWorkspace({
   };
 
   const handlePageDragOver = (e: DragEvent, targetId: string) => {
-    if (!dragPageId || dragPageId === targetId || pageFilter.trim()) return;
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
-    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const pos: 'before' | 'after' = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
-    setDragOverPage((prev) =>
-      prev && prev.id === targetId && prev.pos === pos ? prev : { id: targetId, pos },
-    );
-  };
-
-  const handlePageDrop = async (e: DragEvent, targetId: string) => {
-    e.preventDefault();
-    if (!activeSection || !dragPageId || dragPageId === targetId || pageFilter.trim()) {
-      setDragPageId(null);
-      setDragOverPage(null);
+    if (!dragPageId || pageFilter.trim()) return;
+    if (dragPageId === targetId) {
+      if (dragOverPage) setDragOverPage(null);
       return;
     }
-    const pos = dragOverPage?.id === targetId ? dragOverPage.pos : 'after';
-    const nextIds = computeReorderedPageIdsForDrop(
-      pages,
-      dragPageId,
-      targetId,
-      pos,
-      expandedParentIds,
-    );
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const zone = getPageDropZone(e.clientY - rect.top, rect.height);
+    const current =
+      dragOverPage &&
+      dragOverPage.id === targetId &&
+      dragOverPage.zone === zone &&
+      dragOverPage.source === pages
+        ? dragOverPage
+        : {
+            id: targetId,
+            zone,
+            plan: computePageDrop(pages, dragPageId, targetId, zone, expandedParentIds),
+            source: pages,
+          };
+    if (current !== dragOverPage) setDragOverPage(current);
+    // Leaving the default in place shows the "not allowed" cursor for drops that do nothing
+    if (!current.plan) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+  };
+
+  const isOverPageRow = (e: DragEvent) =>
+    (e.target as HTMLElement | null)?.closest?.('[data-page-row]') != null;
+
+  // List area outside the rows. Below the last row: drop to make the page the last
+  // top-level page. In the small gaps between rows: keep the row target last shown.
+  const handlePageListDragOver = (e: DragEvent) => {
+    if (!dragPageId || pageFilter.trim() || isOverPageRow(e)) return;
+    const rows = (e.currentTarget as HTMLElement).querySelectorAll('[data-page-row]');
+    const lastRow = rows[rows.length - 1];
+    const belowRows = !lastRow || e.clientY > lastRow.getBoundingClientRect().bottom;
+    let current = dragOverPage;
+    if (belowRows && (dragOverPage?.id !== PAGE_LIST_END || dragOverPage.source !== pages)) {
+      current = {
+        id: PAGE_LIST_END,
+        zone: 'after',
+        plan: computePageDropAtEnd(pages, dragPageId),
+        source: pages,
+      };
+      setDragOverPage(current);
+    }
+    if (!current?.plan) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'move';
+  };
+
+  const handlePageListDragLeave = (e: DragEvent) => {
+    if ((e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) return;
+    setDragOverPage(null);
+  };
+
+  const handlePageListDrop = (e: DragEvent) => {
+    if (isOverPageRow(e) || !dragOverPage) return;
+    void handlePageDrop(e, dragOverPage.id);
+  };
+
+  const handlePageDrop = async (e: DragEvent, targetId: string, releaseZone?: PageDropZone) => {
+    e.preventDefault();
+    const dragId = dragPageId;
+    const over = dragOverPage;
     setDragPageId(null);
     setDragOverPage(null);
-    if (!nextIds) return;
-    await workspace.reorderPages(activeSection.id, nextIds);
+    if (!activeSection || !dragId || pageFilter.trim() || dragId === targetId) return;
+    // A drop in the list area (end zone, or a gap between rows) acts on the target last shown
+    if (!releaseZone && over?.id !== targetId) return;
+    const zone = releaseZone ?? over?.zone;
+    if (!zone) return;
+    // Plan again from the current list and release point: either may differ from the last hover
+    const plan =
+      targetId === PAGE_LIST_END
+        ? computePageDropAtEnd(pages, dragId)
+        : computePageDrop(pages, dragId, targetId, zone, expandedParentIds);
+    if (!plan) return;
+    if (plan.kind === 'reorder') {
+      await workspace.reorderPages(activeSection.id, plan.orderedIds);
+      return;
+    }
+    if (plan.target.parentPageId) ensureParentExpanded(plan.target.parentPageId);
+    await workspace.movePage(dragId, plan.target, { optimisticPages: plan.pages });
   };
 
   const handleCopyEditorContent = async (evt: MouseEvent) => {
@@ -893,7 +979,12 @@ export function DesktopWorkspace({
                 />
               </div>
 
-              <div className="flex-1 overflow-y-auto px-2.5 space-y-1.5 pb-6">
+              <div
+                className="flex-1 overflow-y-auto px-2.5 space-y-1.5 pb-6"
+                onDragOver={handlePageListDragOver}
+                onDragLeave={handlePageListDragLeave}
+                onDrop={handlePageListDrop}
+              >
                 {visiblePages.length === 0 ? (
                   <div className="text-center py-10 px-4 space-y-2">
                     <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
@@ -918,21 +1009,29 @@ export function DesktopWorkspace({
                     const menuOpen = openPageMenuId === p.id;
                     const canDrag = !isFilteringPages;
                     const isDragging = dragPageId === p.id;
-                    const dropPos = dragOverPage?.id === p.id ? dragOverPage.pos : null;
+                    const dropIndicator =
+                      dragOverPage?.id === p.id
+                        ? getPageDropIndicator(dragOverPage.plan, dragOverPage.zone, p.id)
+                        : null;
+                    const isDropInside = dropIndicator?.kind === 'inside';
                     const childCount = childCountByParent.get(p.id) ?? 0;
+                    const isNested = isNestedPage(p, pageNesting.pageIds);
                     const isExpanded = expandedParentIds.has(p.id);
                     const canMoveUp = !isFilteringPages && computeReorderedPageIdsForStep(pages, p.id, -1) !== null;
                     const canMoveDown = !isFilteringPages && computeReorderedPageIdsForStep(pages, p.id, 1) !== null;
                     return (
                       <div
                         key={p.id}
+                        data-page-row
                         draggable={canDrag}
                         onDragStart={(e) => handlePageDragStart(e, p.id)}
                         onDragOver={(e) => handlePageDragOver(e, p.id)}
-                        onDragLeave={() =>
-                          setDragOverPage((prev) => (prev?.id === p.id ? null : prev))
-                        }
-                        onDrop={(e) => void handlePageDrop(e, p.id)}
+                        onDrop={(e) => {
+                          // dragover does not fire on every pointer move: take the zone from where
+                          // the page was actually released
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          void handlePageDrop(e, p.id, getPageDropZone(e.clientY - rect.top, rect.height));
+                        }}
                         onDragEnd={() => {
                           setDragPageId(null);
                           setDragOverPage(null);
@@ -941,20 +1040,30 @@ export function DesktopWorkspace({
                           canDrag ? 'cursor-grab active:cursor-grabbing' : ''
                         } ${isDragging ? 'opacity-40 scale-[0.98]' : ''}`}
                         style={{
-                          background: isActive ? 'var(--glass-active)' : 'transparent',
-                          border: `1px solid ${isActive ? 'var(--rim-outer)' : 'transparent'}`,
+                          background: isDropInside
+                            ? 'var(--brand-soft)'
+                            : isActive
+                              ? 'var(--glass-active)'
+                              : 'transparent',
+                          border: `1px solid ${
+                            isDropInside ? 'var(--brand)' : isActive ? 'var(--rim-outer)' : 'transparent'
+                          }`,
                           boxShadow: isActive ? 'var(--shadow-pill)' : 'none',
                         }}
                       >
-                        {dropPos === 'before' && (
+                        {isDropInside && (
                           <div
-                            className="pointer-events-none absolute left-2 right-2 -top-[2px] h-[2px] rounded-full"
-                            style={{ background: 'var(--brand)' }}
-                          />
+                            className="pointer-events-none absolute right-2 -top-2.5 z-10 px-2 py-0.5 rounded-full text-[10px] font-bold"
+                            style={{ background: 'var(--brand)', color: '#fff' }}
+                          >
+                            {t('workspace:page.dropAsSubpage')}
+                          </div>
                         )}
-                        {dropPos === 'after' && (
+                        {dropIndicator?.kind === 'line' && (
                           <div
-                            className="pointer-events-none absolute left-2 right-2 -bottom-[2px] h-[2px] rounded-full"
+                            className={`pointer-events-none absolute right-2 h-[2px] rounded-full ${
+                              dropIndicator.indented ? 'left-7' : 'left-2'
+                            } ${dropIndicator.edge === 'top' ? '-top-[2px]' : '-bottom-[2px]'}`}
                             style={{ background: 'var(--brand)' }}
                           />
                         )}
@@ -1089,11 +1198,36 @@ export function DesktopWorkspace({
                             >
                               {t('workspace:page.shareMenu')}
                             </button>
+                            {isNested ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenPageMenuId(null);
+                                  void handleMovePage(p.id, { parentPageId: null });
+                                }}
+                                className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
+                              >
+                                {t('workspace:page.promoteMenu')}
+                              </button>
+                            ) : (
+                              pageNesting.topLevelCount > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenPageMenuId(null);
+                                    setMoveDialog({ page: p, initialSectionId: p.sectionId });
+                                  }}
+                                  className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
+                                >
+                                  {t('workspace:page.makeSubpageMenu')}
+                                </button>
+                              )
+                            )}
                             <button
                               type="button"
                               onClick={() => {
                                 setOpenPageMenuId(null);
-                                setMoveTargetPage(p);
+                                setMoveDialog({ page: p });
                               }}
                               className="w-full text-left px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer hover:bg-black/5"
                             >
@@ -1139,6 +1273,17 @@ export function DesktopWorkspace({
                       </div>
                     );
                   })
+                )}
+                {dragPageId && visiblePages.length > 0 && (
+                  // Extra room below the last row while dragging, so the end drop zone is always reachable
+                  <div className="relative h-14" aria-hidden="true">
+                    {dragOverPage?.id === PAGE_LIST_END && dragOverPage.plan && (
+                      <div
+                        className="pointer-events-none absolute left-2 right-2 top-0 h-[2px] rounded-full"
+                        style={{ background: 'var(--brand)' }}
+                      />
+                    )}
+                  </div>
                 )}
               </div>
             </>
@@ -1451,7 +1596,7 @@ export function DesktopWorkspace({
               </button>
               <button
                 type="button"
-                onClick={() => setMoveTargetPage(activePage)}
+                onClick={() => setMoveDialog({ page: activePage })}
                 className="px-2.5 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
                 style={{
                   background: 'var(--glass-subtle)',
@@ -1667,16 +1812,20 @@ export function DesktopWorkspace({
         />
       )}
 
-      {moveTargetPage && (
+      {moveDialog && (
         <MovePageModal
-          pageTitle={moveTargetPage.title}
-          currentSectionId={moveTargetPage.sectionId}
+          page={moveDialog.page}
+          childCount={
+            moveDialog.page.sectionId === activeSection?.id
+              ? (childCountByParent.get(moveDialog.page.id) ?? 0)
+              : 0
+          }
           notebooks={notebooks}
           allSections={allSections}
-          onClose={() => setMoveTargetPage(null)}
-          onSelectSection={async (targetSecId) => {
-            await workspace.movePageToSection(moveTargetPage.id, targetSecId);
-          }}
+          initialSectionId={moveDialog.initialSectionId}
+          loadSectionPages={loadSectionPages}
+          onClose={() => setMoveDialog(null)}
+          onMove={(target) => handleMovePage(moveDialog.page.id, target)}
         />
       )}
 

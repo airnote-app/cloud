@@ -94,7 +94,9 @@
       "backup_file_required": "请选择要导入的 .airnote 文件",
       "invalid_import_mode": "无效的导入模式",
       "backup_file_size_invalid": "备份文件大小无效或超过 200MB 限制",
-      "invalid_pagination": "分页参数不正确"
+      "invalid_pagination": "分页参数不正确",
+      "invalid_parent": "不能移到这个页面下：目标必须是同一分区内的顶级页面，且不能是页面自身或它的子页面",
+      "invalid_anchor": "目标位置已变化，请刷新后重试"
     }
   },
   "validation": {

@@ -289,6 +289,13 @@ CREATE INDEX idx_audit_logs_created ON audit_logs(created_at DESC);
 - `GET/POST /api/notebooks`、`POST /api/notebooks/reorder`、`PATCH/DELETE /api/notebooks/:id`
 - `GET /api/sections`、`GET/POST /api/notebooks/:nbId/sections`、`POST /api/notebooks/:nbId/sections/reorder`、`PATCH/DELETE /api/sections/:id`
 - `GET/POST /api/sections/:secId/pages`、`POST /api/sections/:secId/pages/reorder`、`GET/PATCH/DELETE /api/pages/:id`（`PATCH` 支持更新标题/正文、星标置顶、移动 `sectionId`、挂载 `parentPageId`、恢复回收站；`DELETE` 支持 `?permanent=true` 彻底删除）
+- `POST /api/pages/:id/move` — 一次性调整页面层级、所在分区与位置，请求体 `{ parentPageId: string | null, sectionId?, beforeId?, afterId? }`，返回 `{ page, pages, previousSectionId, movedPageIds }`（`pages` 为目标分区的最新页面列表），并推送 `pages.moved` 实时事件。规则：
+  - 页面树固定两级：新父页面必须是目标分区内的顶级页面，不能是页面自身或其子页面，否则返回 `400 VALIDATION_ERROR`（`details.reason = invalid_parent`）；
+  - 父页面被设为子页面时，它原有的子页面（含回收站中的）一并移到新父页面下，与它成为同级；
+  - `beforeId` / `afterId` 二选一作为定位锚点（设子页面时锚点须为新父页面的子页面，`afterId` 也可为新父页面本身；设为顶级页面时锚点须为顶级页面），不合规返回 `invalid_anchor`；不传时：设为子页面放在该组末尾，提升为顶级页面放在原父页面组之后，跨分区放在目标分区顶部；
+  - 不修改 `updated_at`，打开中的编辑器乐观并发基线不受影响；
+  - `PATCH` 中的 `sectionId` / `parentPageId` 走同一套校验与整理逻辑。
+- 分区内页面按 `sort_order` 平铺存储，服务端在移动与 `reorder` 时统一整理为「顶级页面紧跟其子页面」的顺序（`src/shared/page-order.ts`）
 - `GET /api/pages/pinned` — 获取当前用户的星标置顶页面
 - `GET /api/pages/trash`、`DELETE /api/pages/trash/empty` — 获取或清空当前用户的回收站页面
 - `GET /api/pages/quick-search?q=...` — 轻量页面快速筛选

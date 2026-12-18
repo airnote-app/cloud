@@ -394,6 +394,21 @@ export const notesApi = {
     });
   },
 
+  movePage(
+    pageId: string,
+    target: { sectionId?: string; parentPageId: string | null; beforeId?: string; afterId?: string },
+  ): Promise<{
+    page: PageDetail;
+    pages: PageSummary[];
+    previousSectionId: string;
+    movedPageIds: string[];
+  }> {
+    return request(`/api/pages/${encodeURIComponent(pageId)}/move`, {
+      method: 'POST',
+      body: JSON.stringify(target),
+    });
+  },
+
   getPage(pageId: string): Promise<{ page: PageDetail }> {
     return request(`/api/pages/${encodeURIComponent(pageId)}`);
   },

@@ -66,7 +66,9 @@
     "copyFailed": "复制内容失败",
     "saveFailedStayOnPage": "当前页面尚未保存成功，请先解决保存错误后再切换",
     "markdownExported": "✦ 已导出「{{filename}}」",
-    "markdownExportFailed": "导出 Markdown 失败"
+    "markdownExportFailed": "导出 Markdown 失败",
+    "pageNested": "✦ 已设为「{{title}}」的子页面",
+    "pagePromoted": "✦ 已提升为顶级页面"
   },
   "notebook": {
     "add": "添加笔记本",
@@ -130,8 +132,8 @@
     "emptySection": "当前分区还没有页面",
     "emptySectionMobile": "当前分区暂无页面",
     "emptySectionMobileHint": "点击底部「+ 添加页面」开始记录",
-    "moveTitle": "移动到其他分区",
-    "moveMenu": "⇄ 移动到其他分区",
+    "moveTitle": "移动页面",
+    "moveMenu": "⇄ 移动页面…",
     "currentSection": "当前所在分区",
     "pageCount": "{{count}} 页",
     "pageCountLong": "{{count}} 个页面",
@@ -164,7 +166,18 @@
     "sharedBadge": "🔗 公开只读分享中",
     "visibilityChecking": "正在检查可见性...",
     "visibilityUnknown": "⚠ 分享状态未知（点击重试）",
-    "editPageAria": "编辑页面"
+    "editPageAria": "编辑页面",
+    "makeSubpageMenu": "↘ 设为子页面…",
+    "promoteMenu": "↖ 提升为顶级页面",
+    "moveChooseSection": "选择目标分区",
+    "moveChoosePosition": "选择在「{{sectionName}}」中的位置",
+    "moveBackToSections": "← 重新选择分区",
+    "moveAsTopLevel": "作为顶级页面",
+    "moveAsSubpageHeader": "作为以下页面的子页面",
+    "moveCurrentPosition": "当前位置",
+    "moveNoParentCandidates": "这个分区里没有可以作为父页面的页面",
+    "moveChildrenHint": "它的 {{count}} 个子页面会一起移到新的父页面下",
+    "dropAsSubpage": "↘ 松开设为子页面"
   },
   "sidebar": {
     "globalSearch": "全局搜索",

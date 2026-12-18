@@ -1,3 +1,4 @@
+import { groupPageOrder, type PageOrderNode } from '../../shared/page-order.js';
 import { MAX_SEARCH_QUERY_LENGTH } from '../../shared/validators.js';
 import type { SqlDb } from '../adapters/db/types.js';
 import {
@@ -65,6 +66,25 @@ interface PageShareRow {
   expires_at: number | null;
   created_at: number;
   updated_at: number;
+}
+
+export interface PageMoveTarget {
+  sectionId?: string;
+  parentPageId: string | null;
+  beforeId?: string;
+  afterId?: string;
+}
+
+export type PageMoveInvalidReason = 'invalid_parent' | 'invalid_anchor';
+
+interface PageMovePlan {
+  pageId: string;
+  fromSectionId: string;
+  toSectionId: string;
+  parentPageId: string | null;
+  /** Full display order of the target section's live pages after the move */
+  order: string[];
+  movedPageIds: string[];
 }
 
 const EMPTY_DOC_JSON = '{"type":"doc","content":[]}';
@@ -634,7 +654,17 @@ export class ScopedDatabase {
         | undefined;
       if (!parent) return undefined;
       // Keep clean sub-page nesting anchored to top-level parent if invoked from a child page
-      resolvedParentId = parent.parent_page_id ?? parent.id;
+      resolvedParentId = parent.id;
+      if (parent.parent_page_id !== null && parent.parent_page_id !== parent.id) {
+        const grandparent = this.db
+          .prepare(
+            'SELECT id FROM pages WHERE id = ? AND section_id = ? AND user_id = ? AND is_deleted = 0',
+          )
+          .get(parent.parent_page_id, sectionId, this.userId);
+        if (grandparent) resolvedParentId = parent.parent_page_id;
+        // Otherwise the parent's own parent is trashed or gone and it shows as top level:
+        // nest under it, detached below so a later restore cannot make a third level
+      }
     }
 
     const encoded = defaultContentCodec.encode(
@@ -649,12 +679,13 @@ export class ScopedDatabase {
     this.db.transaction(() => {
       let sortOrder = 0;
       if (resolvedParentId) {
+        this.detachStaleParent(resolvedParentId);
         const parentRow = this.db
           .prepare('SELECT sort_order FROM pages WHERE id = ? AND user_id = ?')
           .get(resolvedParentId, this.userId) as unknown as { sort_order: number };
         const maxChildRow = this.db
           .prepare(
-            'SELECT COALESCE(MAX(sort_order), ?) AS max_order FROM pages WHERE parent_page_id = ? AND section_id = ? AND user_id = ?',
+            'SELECT COALESCE(MAX(sort_order), ?) AS max_order FROM pages WHERE parent_page_id = ? AND section_id = ? AND user_id = ? AND is_deleted = 0',
           )
           .get(parentRow.sort_order, resolvedParentId, sectionId, this.userId) as unknown as {
           max_order: number;
@@ -717,9 +748,18 @@ export class ScopedDatabase {
       expectedUpdatedAt?: number;
     },
   ):
-    | { status: 'ok'; page: PageDetail; previousSectionId: string }
+    | {
+        status: 'ok';
+        page: PageDetail;
+        previousSectionId: string;
+        /** Parent or section changed */
+        moved: boolean;
+        /** Anything besides the tree position was written (updated_at advanced) */
+        contentUpdated: boolean;
+      }
     | { status: 'conflict'; serverPage: PageDetail }
-    | { status: 'not_found' } {
+    | { status: 'not_found' }
+    | { status: 'invalid'; reason: PageMoveInvalidReason } {
     const existing = this.db
       .prepare('SELECT * FROM pages WHERE id = ? AND user_id = ?')
       .get(pageId, this.userId) as unknown as PageRow | undefined;
@@ -734,34 +774,63 @@ export class ScopedDatabase {
       return { status: 'conflict', serverPage };
     }
 
-    let targetSectionId = existing.section_id;
-    let targetParentId = existing.parent_page_id;
-
-    if (patch.sectionId && patch.sectionId !== existing.section_id) {
-      const targetSec = this.db
-        .prepare('SELECT id FROM sections WHERE id = ? AND user_id = ?')
-        .get(patch.sectionId, this.userId);
-      if (!targetSec) return { status: 'not_found' };
-      targetSectionId = patch.sectionId;
-      // Detach parent when moving across sections so hierarchy stays consistent
-      targetParentId = null;
+    const changesSection = patch.sectionId !== undefined && patch.sectionId !== existing.section_id;
+    const changesParent =
+      patch.parentPageId !== undefined && patch.parentPageId !== existing.parent_page_id;
+    let movePlan: PageMovePlan | null = null;
+    if (changesSection || changesParent) {
+      const planned = this.planPageMove(pageId, {
+        sectionId: patch.sectionId,
+        // Moving to another section without naming a parent detaches the page to top level
+        parentPageId:
+          patch.parentPageId !== undefined
+            ? patch.parentPageId
+            : changesSection
+              ? null
+              : existing.parent_page_id,
+      });
+      if (planned.status !== 'ok') return planned;
+      movePlan = planned.plan;
     }
 
-    if (patch.parentPageId !== undefined) {
-      if (patch.parentPageId === null) {
-        targetParentId = null;
-      } else {
-        if (patch.parentPageId === pageId) return { status: 'not_found' };
-        const parent = this.db
-          .prepare(
-            'SELECT id, parent_page_id FROM pages WHERE id = ? AND section_id = ? AND user_id = ? AND is_deleted = 0',
-          )
-          .get(patch.parentPageId, targetSectionId, this.userId) as unknown as
-          | { id: string; parent_page_id: string | null }
-          | undefined;
-        if (!parent) return { status: 'not_found' };
-        targetParentId = parent.parent_page_id ?? parent.id;
-      }
+    // A PATCH that names a tree position places the page by the move rules; a raw sortOrder
+    // sent with it is ignored, so a first attempt and a retry end in the same order
+    const namesPosition = patch.sectionId !== undefined || patch.parentPageId !== undefined;
+    const sortOrderPatch = namesPosition ? undefined : patch.sortOrder;
+    // A PATCH that only names a tree position behaves like POST /move: updated_at stays,
+    // so editors open on this page keep a valid optimistic-concurrency baseline
+    const positionOnly =
+      namesPosition &&
+      patch.title === undefined &&
+      patch.contentJson === undefined &&
+      patch.contentText === undefined &&
+      patch.isPinned === undefined &&
+      patch.isDeleted === undefined &&
+      sortOrderPatch === undefined;
+    if (positionOnly && !movePlan) {
+      // Already there (e.g. a retried request): nothing to write
+      const current = this.getPage(pageId);
+      if (!current) return { status: 'not_found' };
+      return {
+        status: 'ok',
+        page: current,
+        previousSectionId: existing.section_id,
+        moved: false,
+        contentUpdated: false,
+      };
+    }
+    if (movePlan && positionOnly) {
+      const plan = movePlan;
+      this.db.transaction(() => this.applyPageMove(plan));
+      const moved = this.getPage(pageId);
+      if (!moved) return { status: 'not_found' };
+      return {
+        status: 'ok',
+        page: moved,
+        previousSectionId: existing.section_id,
+        moved: true,
+        contentUpdated: false,
+      };
     }
 
     const decodedExisting = defaultContentCodec.decode({
@@ -779,7 +848,7 @@ export class ScopedDatabase {
       patch.isPinned !== undefined ? (patch.isPinned ? 1 : 0) : existing.is_pinned;
     const nextDeleted =
       patch.isDeleted !== undefined ? (patch.isDeleted ? 1 : 0) : existing.is_deleted;
-    const nextSortOrder = patch.sortOrder ?? existing.sort_order;
+    const nextSortOrder = sortOrderPatch ?? existing.sort_order;
     // Guarantee strictly monotonic updated_at so optimistic concurrency detects sub-ms writes
     const now = Math.max(Date.now(), existing.updated_at + 1);
 
@@ -787,14 +856,12 @@ export class ScopedDatabase {
       this.db
         .prepare(
           `UPDATE pages
-           SET section_id = ?, parent_page_id = ?, title = ?,
+           SET title = ?,
                content_json = ?, content_text = ?, encryption_ver = ?,
                is_pinned = ?, is_deleted = ?, sort_order = ?, updated_at = ?
            WHERE id = ? AND user_id = ?`,
         )
         .run(
-          targetSectionId,
-          targetParentId,
           nextTitle,
           encoded.contentJson,
           encoded.contentText,
@@ -807,11 +874,17 @@ export class ScopedDatabase {
           this.userId,
         );
 
-      // If moving across sections, also move direct child sub-pages together
-      if (targetSectionId !== existing.section_id) {
-        this.db
-          .prepare('UPDATE pages SET section_id = ?, updated_at = ? WHERE parent_page_id = ? AND user_id = ?')
-          .run(targetSectionId, now, pageId, this.userId);
+      if (movePlan) this.applyPageMove(movePlan);
+
+      // A restored page keeps the sort_order it had when trashed, which may no longer sit inside
+      // its parent's group (the parent may have moved since), and a raw sortOrder can land
+      // anywhere: regroup the section. A move already wrote a grouped order.
+      if (
+        (existing.is_deleted === 1 && nextDeleted === 0) ||
+        sortOrderPatch !== undefined
+      ) {
+        const sectionId = movePlan?.toSectionId ?? existing.section_id;
+        this.writeSectionPageOrder(groupPageOrder(this.listLivePageNodes(sectionId)));
       }
 
       if (nextDeleted === 1) {
@@ -824,7 +897,13 @@ export class ScopedDatabase {
 
     const updated = this.getPage(pageId);
     if (!updated) return { status: 'not_found' };
-    return { status: 'ok', page: updated, previousSectionId: existing.section_id };
+    return {
+      status: 'ok',
+      page: updated,
+      previousSectionId: existing.section_id,
+      moved: movePlan !== null,
+      contentUpdated: true,
+    };
   }
 
   updatePage(
@@ -850,15 +929,263 @@ export class ScopedDatabase {
       .get(sectionId, this.userId);
     if (!sec) return false;
 
-    const stmt = this.db.prepare(
-      'UPDATE pages SET sort_order = ? WHERE id = ? AND section_id = ? AND user_id = ?',
-    );
-    this.db.transaction(() => {
-      orderedIds.forEach((id, idx) => {
-        stmt.run(idx, id, sectionId, this.userId);
-      });
-    });
+    const rows = this.listLivePageNodes(sectionId);
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const requested: PageOrderNode[] = [];
+    const seen = new Set<string>();
+    for (const id of orderedIds) {
+      const node = byId.get(id);
+      if (!node || seen.has(id)) continue;
+      seen.add(id);
+      requested.push(node);
+    }
+    const rest = rows.filter((r) => !seen.has(r.id));
+    // Subpages always follow their parent, whatever order the client sent
+    const order = groupPageOrder([...requested, ...rest]);
+    this.db.transaction(() => this.writeSectionPageOrder(order));
     return true;
+  }
+
+  /**
+   * Moves a page to a new parent (or to top level), optionally to another section,
+   * keeping the two-level page tree intact: a page that becomes a subpage brings its own
+   * subpages along as siblings under the new parent. Does not touch updated_at, so an
+   * open editor's optimistic-concurrency baseline stays valid.
+   */
+  movePage(
+    pageId: string,
+    target: PageMoveTarget,
+  ):
+    | {
+        status: 'ok';
+        page: PageDetail;
+        pages: PageSummary[];
+        previousSectionId: string;
+        movedPageIds: string[];
+      }
+    | { status: 'not_found' }
+    | { status: 'invalid'; reason: PageMoveInvalidReason } {
+    const planned = this.planPageMove(pageId, target);
+    if (planned.status !== 'ok') return planned;
+    const { plan } = planned;
+    this.db.transaction(() => this.applyPageMove(plan));
+    const page = this.getPage(pageId);
+    const pages = this.listPages(plan.toSectionId);
+    if (!page || !pages) return { status: 'not_found' };
+    return {
+      status: 'ok',
+      page,
+      pages,
+      previousSectionId: plan.fromSectionId,
+      movedPageIds: plan.movedPageIds,
+    };
+  }
+
+  private listLivePageNodes(sectionId: string): PageOrderNode[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, parent_page_id FROM pages
+         WHERE section_id = ? AND user_id = ? AND is_deleted = 0
+         ORDER BY sort_order ASC, created_at DESC`,
+      )
+      .all(sectionId, this.userId) as unknown as Array<{ id: string; parent_page_id: string | null }>;
+    return rows.map((r) => ({ id: r.id, parentPageId: r.parent_page_id }));
+  }
+
+  private writeSectionPageOrder(orderedIds: readonly string[]): void {
+    const stmt = this.db.prepare('UPDATE pages SET sort_order = ? WHERE id = ? AND user_id = ?');
+    orderedIds.forEach((id, idx) => {
+      stmt.run(idx, id, this.userId);
+    });
+  }
+
+  private planPageMove(
+    pageId: string,
+    target: PageMoveTarget,
+  ):
+    | { status: 'ok'; plan: PageMovePlan }
+    | { status: 'not_found' }
+    | { status: 'invalid'; reason: PageMoveInvalidReason } {
+    const page = this.db
+      .prepare(
+        'SELECT id, section_id, parent_page_id FROM pages WHERE id = ? AND user_id = ? AND is_deleted = 0',
+      )
+      .get(pageId, this.userId) as unknown as
+      | { id: string; section_id: string; parent_page_id: string | null }
+      | undefined;
+    if (!page) return { status: 'not_found' };
+
+    const fromSectionId = page.section_id;
+    const toSectionId = target.sectionId ?? fromSectionId;
+    const crossSection = toSectionId !== fromSectionId;
+    if (crossSection) {
+      const sec = this.db
+        .prepare('SELECT id FROM sections WHERE id = ? AND user_id = ?')
+        .get(toSectionId, this.userId);
+      if (!sec) return { status: 'not_found' };
+    }
+    if (target.beforeId && target.afterId) return { status: 'invalid', reason: 'invalid_anchor' };
+
+    const sourceNodes = this.listLivePageNodes(fromSectionId);
+    const sourceIds = new Set(sourceNodes.map((n) => n.id));
+    // Every live descendant moves along, found the same way applyPageMove writes them (through
+    // trashed pages too). Only data from older versions goes deeper than one level; those pages
+    // are flattened to subpages like the direct ones. Kept in their current list order.
+    const sourceIndex = new Map(sourceNodes.map((n, i) => [n.id, i]));
+    const rank = (id: string) => sourceIndex.get(id) ?? Number.MAX_SAFE_INTEGER;
+    const childIds = this.listDescendantIds(pageId, { liveOnly: true }).sort(
+      (a, b) => rank(a) - rank(b),
+    );
+    const movingIds = [pageId, ...childIds];
+    const moving = new Set(movingIds);
+
+    const targetNodes = crossSection ? this.listLivePageNodes(toSectionId) : sourceNodes;
+    const remaining = targetNodes.filter((n) => !moving.has(n.id));
+    const remainingById = new Map(remaining.map((n) => [n.id, n]));
+    const isTopLevel = (n: PageOrderNode) =>
+      n.parentPageId === null || n.parentPageId === n.id || !remainingById.has(n.parentPageId);
+
+    const parentId = target.parentPageId;
+    if (parentId !== null) {
+      // A page cannot go under itself or under one of its own subpages
+      if (moving.has(parentId)) return { status: 'invalid', reason: 'invalid_parent' };
+      // Nor under a deeper descendant, which only data from older versions can have
+      const parentOf = new Map(
+        [...sourceNodes, ...targetNodes].map((n) => [n.id, n.parentPageId] as const),
+      );
+      const seen = new Set<string>();
+      for (let id: string | null | undefined = parentId; id && !seen.has(id); id = parentOf.get(id)) {
+        if (id === pageId) return { status: 'invalid', reason: 'invalid_parent' };
+        seen.add(id);
+      }
+      const parentNode = remainingById.get(parentId);
+      if (!parentNode) return { status: 'not_found' };
+      // Only two levels: the new parent must itself be a top-level page
+      if (!isTopLevel(parentNode)) return { status: 'invalid', reason: 'invalid_parent' };
+    }
+
+    const anchorId = target.beforeId ?? target.afterId;
+    const anchor = anchorId ? remainingById.get(anchorId) : undefined;
+    if (anchorId && !anchor) {
+      // Unknown to this user (missing or another account's page): 404, like every other lookup
+      const known = this.db
+        .prepare('SELECT id FROM pages WHERE id = ? AND user_id = ?')
+        .get(anchorId, this.userId);
+      return known ? { status: 'invalid', reason: 'invalid_anchor' } : { status: 'not_found' };
+    }
+
+    const order = groupPageOrder(remaining);
+    const indexOf = (id: string) => order.indexOf(id);
+    // Index just past a top-level page and all of its subpages
+    const groupEnd = (topId: string) => {
+      let end = indexOf(topId) + 1;
+      while (end < order.length && remainingById.get(order[end])?.parentPageId === topId) end += 1;
+      return end;
+    };
+
+    let insertAt: number;
+    if (parentId !== null) {
+      if (anchor) {
+        if (target.afterId === parentId) {
+          insertAt = indexOf(parentId) + 1;
+        } else if (anchor.parentPageId !== parentId || anchor.id === parentId) {
+          return { status: 'invalid', reason: 'invalid_anchor' };
+        } else {
+          insertAt = target.beforeId ? indexOf(anchor.id) : indexOf(anchor.id) + 1;
+        }
+      } else {
+        insertAt = groupEnd(parentId);
+      }
+    } else if (anchor) {
+      if (!isTopLevel(anchor)) return { status: 'invalid', reason: 'invalid_anchor' };
+      insertAt = target.beforeId ? indexOf(anchor.id) : groupEnd(anchor.id);
+    } else if (crossSection) {
+      insertAt = 0;
+    } else if (
+      page.parent_page_id !== null &&
+      page.parent_page_id !== pageId &&
+      sourceIds.has(page.parent_page_id)
+    ) {
+      // Promoted subpage lands right after its former parent's group
+      insertAt = groupEnd(page.parent_page_id);
+    } else {
+      // Already top-level in this section: keep its place
+      const full = groupPageOrder(sourceNodes);
+      insertAt = full.slice(0, full.indexOf(pageId)).filter((id) => !moving.has(id)).length;
+    }
+
+    order.splice(insertAt, 0, ...movingIds);
+    const parentById = new Map(remaining.map((n) => [n.id, n.parentPageId]));
+    parentById.set(pageId, parentId);
+    for (const id of childIds) parentById.set(id, parentId ?? pageId);
+    const finalOrder = groupPageOrder(
+      order.map((id) => ({ id, parentPageId: parentById.get(id) ?? null })),
+    );
+
+    return {
+      status: 'ok',
+      plan: {
+        pageId,
+        fromSectionId,
+        toSectionId,
+        parentPageId: parentId,
+        order: finalOrder,
+        movedPageIds: movingIds,
+      },
+    };
+  }
+
+  /**
+   * A page shows as top level when its parent is trashed or gone. Before it takes subpages,
+   * drop that stale link, or restoring the old parent would put the tree three levels deep.
+   */
+  private detachStaleParent(parentId: string): void {
+    this.db
+      .prepare(
+        `UPDATE pages SET parent_page_id = NULL
+         WHERE id = ? AND user_id = ? AND parent_page_id IS NOT NULL
+           AND (parent_page_id = id OR NOT EXISTS (
+             SELECT 1 FROM pages p
+             WHERE p.id = pages.parent_page_id AND p.user_id = pages.user_id
+               AND p.section_id = pages.section_id AND p.is_deleted = 0
+           ))`,
+      )
+      .run(parentId, this.userId);
+  }
+
+  /** All pages below this one at any depth (through trashed pages too), never the page itself */
+  private listDescendantIds(pageId: string, options: { liveOnly: boolean }): string[] {
+    const rows = this.db
+      .prepare(
+        `WITH RECURSIVE descendants(id) AS (
+           SELECT id FROM pages WHERE parent_page_id = ? AND user_id = ?
+           UNION
+           SELECT p.id FROM pages p JOIN descendants d ON p.parent_page_id = d.id
+           WHERE p.user_id = ?
+         )
+         SELECT p.id FROM pages p JOIN descendants d ON p.id = d.id
+         WHERE p.user_id = ? AND p.id != ?${options.liveOnly ? ' AND p.is_deleted = 0' : ''}`,
+      )
+      .all(pageId, this.userId, this.userId, this.userId, pageId) as unknown as Array<{ id: string }>;
+    return rows.map((r) => r.id);
+  }
+
+  private applyPageMove(plan: PageMovePlan): void {
+    if (plan.parentPageId !== null) this.detachStaleParent(plan.parentPageId);
+    this.db
+      .prepare('UPDATE pages SET section_id = ?, parent_page_id = ? WHERE id = ? AND user_id = ?')
+      .run(plan.toSectionId, plan.parentPageId, plan.pageId, this.userId);
+    // All descendants (trashed ones included, so a later restore stays consistent) follow the
+    // page: under a new parent they become its siblings, otherwise its subpages. Deeper levels,
+    // which only older versions could store, are flattened the same way.
+    const descendantIds = this.listDescendantIds(plan.pageId, { liveOnly: false });
+    const stmt = this.db.prepare(
+      'UPDATE pages SET section_id = ?, parent_page_id = ? WHERE id = ? AND user_id = ?',
+    );
+    for (const id of descendantIds) {
+      stmt.run(plan.toSectionId, plan.parentPageId ?? plan.pageId, id, this.userId);
+    }
+    this.writeSectionPageOrder(plan.order);
   }
 
   deletePage(pageId: string, permanent = false): boolean {

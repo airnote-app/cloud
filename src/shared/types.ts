@@ -266,6 +266,7 @@ export type WorkspaceEventType =
   | 'page.created'
   | 'page.deleted'
   | 'pages.reordered'
+  | 'pages.moved'
   | 'attachment.changed'
   | 'share.changed'
   | 'section.changed'
